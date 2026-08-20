@@ -62,6 +62,22 @@ def update_robotics_content_to_genai_format(
       new_contents.append(content)
     elif isinstance(content, str):
       new_contents.append(content.replace('Infinity', '0.0'))
+    elif isinstance(content, bytes):
+      # Raw encoded image bytes (PNG or JPEG). Images can be passed as bytes,
+      # see observation_to_model_query_contents. Validate the encoding and wrap
+      # them in a Part, mirroring the CLOUD path in _coerced_to_image_bytes.
+      image_bytes = _coerced_to_image_bytes(
+          content,
+          image_compression_jpeg_quality=image_compression_jpeg_quality,
+      )
+      new_contents.append(
+          types.Part.from_bytes(
+              data=image_bytes,
+              mime_type=(
+                  'image/png' if image_bytes[:4] == b'\x89PNG' else 'image/jpeg'
+              ),
+          )
+      )
     elif isinstance(content, (np.ndarray, tf.Tensor)):
       # automatically convert images to jpeg bytes.
       if (

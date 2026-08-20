@@ -189,6 +189,33 @@ class GenaiRoboticsTest(parameterized.TestCase):
       self.assertEqual(query["task_instruction"], "test_task_instruction")
       self.assertEqual(query["joints_pos"], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="png",
+          image_bytes=b"\x89PNG\r\n\x1a\n" + b"\x00" * 16,
+          expected_mime_type="image/png",
+      ),
+      dict(
+          testcase_name="jpeg",
+          image_bytes=b"\xff\xd8\xff\xe0" + b"\x00" * 16,
+          expected_mime_type="image/jpeg",
+      ),
+  )
+  def test_update_robotics_content_to_genai_format_converts_bytes_images(
+      self, image_bytes: bytes, expected_mime_type: str
+  ):
+    contents = [image_bytes, '{"task_instruction": "test_task"}']
+    updated = genai_robotics.update_robotics_content_to_genai_format(contents)
+    self.assertLen(updated, 2)
+    self.assertIsInstance(updated[0], types.Part)
+    self.assertEqual(updated[0].inline_data.mime_type, expected_mime_type)
+    self.assertEqual(updated[0].inline_data.data, image_bytes)
+    self.assertEqual(updated[1], '{"task_instruction": "test_task"}')
+
+  def test_update_robotics_content_to_genai_format_rejects_invalid_bytes(self):
+    with self.assertRaisesRegex(ValueError, "Invalid PNG or JPEG image bytes"):
+      genai_robotics.update_robotics_content_to_genai_format([b"not-an-image"])
+
   def test_genai_create_client_via_auth_library(self):
     with mock.patch("google.genai.Client", autospec=True) as mock_genai_client:
       FLAGS.api_key = "test_api_key"
