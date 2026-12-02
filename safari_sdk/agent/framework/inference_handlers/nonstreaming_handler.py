@@ -106,7 +106,7 @@ def is_retriable_exception(e: Exception) -> bool:
   # Raw gRPC errors: check the status code.
   if isinstance(e, grpc.RpcError):
     try:
-      return e.code() in _RETRIABLE_GRPC_STATUS_CODES  # pytype: disable=attribute-error
+      return e.code() in _RETRIABLE_GRPC_STATUS_CODES  # pyrefly: ignore[missing-attribute]
     except AttributeError:
       # If we can't get the code, don't retry.
       return False
@@ -791,7 +791,7 @@ class NonStreamingHandler(abc.ABC):
         for name, blob in img_dict.items()
     }
     stitched_bytes = image_processing.stitch_images(
-        images, labels, show_labels=self._show_camera_name_in_stitched_image,
+        images, labels, show_labels=self._show_camera_name_in_stitched_image,  # pyrefly: ignore[bad-argument-type]
         image_order=self._image_stitching_order,
     )
     return types.Part.from_bytes(data=stitched_bytes, mime_type="image/jpeg")

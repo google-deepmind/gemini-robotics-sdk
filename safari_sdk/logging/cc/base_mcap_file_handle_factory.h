@@ -33,8 +33,8 @@ class BaseMcapFileHandleFactory {
   virtual ~BaseMcapFileHandleFactory() = default;
 
   virtual absl::StatusOr<std::unique_ptr<BaseMcapFileHandle>> Create(
-      const std::string& filename_prefix, int64_t shard_index,
-      int64_t first_publish_time_ns, const McapFileConfig* config) = 0;
+      const std::string& filename_prefix, int64_t start_nsec,
+      const McapFileConfig* config) = 0;
 };
 
 }  // namespace safari::logging

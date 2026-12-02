@@ -525,7 +525,9 @@ class OrchestratorHelperTest(absltest.TestCase):
         spec=orchestrator_helper.interface.OrchestratorInterface, instance=True
     )
     mock_interface.request_robot_job_work_unit.return_value = (
-        orchestrator_helper.interface.RESPONSE(success=True)
+        orchestrator_helper.interface.RESPONSE(
+            success=True, robot_job_priority="test_priority"
+        )
     )
     helper_lib = orchestrator_helper.OrchestratorHelper(
         robot_id="test_robot_id",
@@ -535,6 +537,7 @@ class OrchestratorHelperTest(absltest.TestCase):
 
     response = helper_lib.request_work_unit()
     self.assertTrue(response.success)
+    self.assertEqual(response.robot_job_priority, "test_priority")
 
   def test_request_work_unit_bad_without_raise_error(self):
     helper_lib = orchestrator_helper.OrchestratorHelper(
@@ -563,7 +566,9 @@ class OrchestratorHelperTest(absltest.TestCase):
         spec=orchestrator_helper.interface.OrchestratorInterface, instance=True
     )
     mock_interface.get_current_robot_job_work_unit.return_value = (
-        orchestrator_helper.interface.RESPONSE(success=True)
+        orchestrator_helper.interface.RESPONSE(
+            success=True, robot_job_priority="test_priority"
+        )
     )
     helper_lib = orchestrator_helper.OrchestratorHelper(
         robot_id="test_robot_id",
@@ -573,6 +578,7 @@ class OrchestratorHelperTest(absltest.TestCase):
 
     response = helper_lib.get_current_work_unit()
     self.assertTrue(response.success)
+    self.assertEqual(response.robot_job_priority, "test_priority")
 
   def test_get_current_work_unit_bad_without_raise_error(self):
     helper_lib = orchestrator_helper.OrchestratorHelper(
@@ -1137,7 +1143,7 @@ class OrchestratorHelperTest(absltest.TestCase):
         spec=orchestrator_helper.interface.OrchestratorInterface, instance=True
     )
     mock_interface.robot_job_work_unit_start_software_asset_prep.return_value = orchestrator_helper.interface.RESPONSE(
-        success=True
+        success=True, robot_job_priority="test_priority"
     )
     helper_lib = orchestrator_helper.OrchestratorHelper(
         robot_id="test_robot_id",
@@ -1147,6 +1153,7 @@ class OrchestratorHelperTest(absltest.TestCase):
 
     response = helper_lib.start_work_unit_software_asset_prep()
     self.assertTrue(response.success)
+    self.assertEqual(response.robot_job_priority, "test_priority")
 
   def test_start_work_unit_software_asset_prep_bad_without_raise_error(self):
     helper_lib = orchestrator_helper.OrchestratorHelper(
@@ -1175,7 +1182,9 @@ class OrchestratorHelperTest(absltest.TestCase):
         spec=orchestrator_helper.interface.OrchestratorInterface, instance=True
     )
     mock_interface.robot_job_work_unit_start_scene_prep.return_value = (
-        orchestrator_helper.interface.RESPONSE(success=True)
+        orchestrator_helper.interface.RESPONSE(
+            success=True, robot_job_priority="test_priority"
+        )
     )
     helper_lib = orchestrator_helper.OrchestratorHelper(
         robot_id="test_robot_id",
@@ -1185,6 +1194,7 @@ class OrchestratorHelperTest(absltest.TestCase):
 
     response = helper_lib.start_work_unit_scene_prep()
     self.assertTrue(response.success)
+    self.assertEqual(response.robot_job_priority, "test_priority")
 
   def test_start_work_unit_scene_prep_bad_without_raise_error(self):
     helper_lib = orchestrator_helper.OrchestratorHelper(
@@ -1213,7 +1223,9 @@ class OrchestratorHelperTest(absltest.TestCase):
         spec=orchestrator_helper.interface.OrchestratorInterface, instance=True
     )
     mock_interface.robot_job_work_unit_start_execution.return_value = (
-        orchestrator_helper.interface.RESPONSE(success=True)
+        orchestrator_helper.interface.RESPONSE(
+            success=True, robot_job_priority="test_priority"
+        )
     )
     helper_lib = orchestrator_helper.OrchestratorHelper(
         robot_id="test_robot_id",
@@ -1223,6 +1235,7 @@ class OrchestratorHelperTest(absltest.TestCase):
 
     response = helper_lib.start_work_unit_execution()
     self.assertTrue(response.success)
+    self.assertEqual(response.robot_job_priority, "test_priority")
 
   def test_start_work_unit_execution_bad_without_raise_error(self):
     helper_lib = orchestrator_helper.OrchestratorHelper(
@@ -1251,7 +1264,9 @@ class OrchestratorHelperTest(absltest.TestCase):
         spec=orchestrator_helper.interface.OrchestratorInterface, instance=True
     )
     mock_interface.robot_job_work_unit_insert_session_info.return_value = (
-        orchestrator_helper.interface.RESPONSE(success=True)
+        orchestrator_helper.interface.RESPONSE(
+            success=True, robot_job_priority="test_priority"
+        )
     )
     helper_lib = orchestrator_helper.OrchestratorHelper(
         robot_id="test_robot_id",
@@ -1266,6 +1281,7 @@ class OrchestratorHelperTest(absltest.TestCase):
         session_note="test_note",
     )
     self.assertTrue(response.success)
+    self.assertEqual(response.robot_job_priority, "test_priority")
 
   def test_insert_session_info_bad_without_raise_error(self):
     helper_lib = orchestrator_helper.OrchestratorHelper(
@@ -1304,7 +1320,9 @@ class OrchestratorHelperTest(absltest.TestCase):
         spec=orchestrator_helper.interface.OrchestratorInterface, instance=True
     )
     mock_interface.robot_job_work_unit_complete_work_unit.return_value = (
-        orchestrator_helper.interface.RESPONSE(success=True)
+        orchestrator_helper.interface.RESPONSE(
+            success=True, robot_job_priority="test_priority"
+        )
     )
     helper_lib = orchestrator_helper.OrchestratorHelper(
         robot_id="test_robot_id",
@@ -1317,6 +1335,7 @@ class OrchestratorHelperTest(absltest.TestCase):
         note="test_note",
     )
     self.assertTrue(response.success)
+    self.assertEqual(response.robot_job_priority, "test_priority")
 
     response = helper_lib.complete_work_unit(
         outcome=orchestrator_helper.WORK_UNIT_OUTCOME.WORK_UNIT_OUTCOME_SUCCESS,

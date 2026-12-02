@@ -24,6 +24,13 @@ ACTION_TOPIC_NAME: str = '/action'
 POLICY_EXTRA_TOPIC_NAME: str = '/policy_extra'
 DEFAULT_FILE_SHARD_SIZE_LIMIT_BYTES: int = 1 * 1024 * 1024 * 1024
 DEFAULT_MCAP_CHUNK_SIZE_BYTES: int = 8 * 1024 * 1024
+DEFAULT_SINGLE_FILE_EPISODE_MAX_BYTES: int = 5 * 1024 * 1024 * 1024
+
+# Session label keys for single-file episode mode.
+SINGLE_FILE_EPISODE_FEATURE_GROUP_LABEL_KEY: str = (
+    'single_file_episode_feature_group'
+)
+SINGLE_FILE_EPISODE_OVERFLOW_LABEL_KEY: str = 'single_file_episode_overflow'
 
 # Key prefixes used for the episode dictionary and metadata spec keys.
 OBSERVATION_KEY_PREFIX = 'observation'
@@ -50,3 +57,8 @@ MCAP_FILE_NAME_PREFIX = 'episode'
 MIN_BATCH_SIZE = 2
 # Default number of workers for the thread pool log writer.
 DEFAULT_NUM_WORKERS = 3
+
+# Keys for labels stored in the session.
+NUMBER_OF_TIMESTEPS_LABEL_KEY = 'number_of_timesteps'
+PROPRIOCEPTIVE_OBSERVATION_KEYS_LABEL_KEY = 'proprioceptive_observation_keys'
+IMAGE_OBSERVATION_KEYS_LABEL_KEY = 'image_observation_keys'

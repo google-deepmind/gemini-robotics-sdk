@@ -41,15 +41,25 @@ __all__ = [
     "EncodedObservationPayload",
     "ImageContent",
     "RoboticsContentItem",
+    "SplitJsonPayload",
     "decode_action_chunk_payload",
     "encode_observation_payload",
+    "extract_action_json_from_texts",
+    "split_images_from_json_payload",
 ]
 
 
 def _coerced_to_image_bytes(
-    content: ImageContent, image_compression_jpeg_quality: int = 95
+    content: ImageContent,
+    image_compression_jpeg_quality: int = constants.DEFAULT_JPEG_QUALITY,
 ) -> bytes:
   """Coerces various image types to encoded image bytes (JPEG or PNG)."""
+  if isinstance(content, np.ndarray) and content.dtype == object:
+    if content.size == 1 and isinstance(content.item(), bytes):
+      content = content.item()
+    elif content.ndim == 3 and content.shape[-1] == 3:
+      content = np.asarray(content, dtype=np.uint8)
+
   if isinstance(content, types.Part):
     if content.inline_data is not None and content.inline_data.mime_type in (
         "image/jpeg",
@@ -88,6 +98,19 @@ class EncodedObservationPayload:
 
 
 @dataclasses.dataclass(frozen=True)
+class SplitJsonPayload:
+  """JSON observation payload with images split out as raw bytes.
+
+  Attributes:
+    named_images: Tuple of (camera_name, image_bytes) pairs in payload order.
+    json_text: JSON string containing all non-image observation fields.
+  """
+
+  named_images: tuple[tuple[str, bytes], ...]
+  json_text: str
+
+
+@dataclasses.dataclass(frozen=True)
 class DecodedActionChunk:
   """Result of decoding an action chunk from raw response bytes.
 
@@ -101,9 +124,9 @@ class DecodedActionChunk:
 
 
 def encode_observation_payload(
-    contents: Sequence[RoboticsContentItem],
+    contents: Sequence[RoboticsContentItem | Any],
     *,
-    image_compression_jpeg_quality: int = 95,
+    image_compression_jpeg_quality: int = constants.DEFAULT_JPEG_QUALITY,
     use_msgpack: bool = False,
 ) -> EncodedObservationPayload:
   """Encodes robotics contents into raw payload bytes (JSON or msgpack).
@@ -138,7 +161,7 @@ def encode_observation_payload(
   t_start = time.perf_counter()
   query: dict[str, Any] = {}
   for key, value in input_query.items():
-    if key.startswith("images/"):
+    if key.startswith(constants.IMAGE_ENCODED_OBS_PREFIX):
       image_content = contents[value]
       if isinstance(image_content, str):
         raise ValueError(
@@ -167,6 +190,71 @@ def encode_observation_payload(
   return EncodedObservationPayload(
       payload_bytes=payload_bytes, encode_time_ms=encode_time_ms
   )
+
+
+def split_images_from_json_payload(payload_bytes: bytes) -> SplitJsonPayload:
+  """Splits a JSON observation payload into named images and remaining JSON.
+
+  The input is the JSON (non-msgpack) output of `encode_observation_payload`,
+  where every `images/<camera_name>` key holds a base64-encoded image. All
+  other keys are passed through unchanged.
+
+  Args:
+    payload_bytes: JSON `payload_bytes` from `encode_observation_payload` with
+      `use_msgpack=False`.
+
+  Returns:
+    SplitJsonPayload with the decoded images and the remaining JSON text.
+
+  Raises:
+    ValueError: If the payload is not a JSON object or an image is not a
+      base64 string.
+  """
+  query = json.loads(payload_bytes)
+  if not isinstance(query, dict):
+    raise ValueError("Observation payload must be a JSON object.")
+  named_images: list[tuple[str, bytes]] = []
+  remaining: dict[str, Any] = {}
+  for key, value in query.items():
+    if key.startswith(constants.IMAGE_ENCODED_OBS_PREFIX):
+      if not isinstance(value, str):
+        raise ValueError(f"Expected base64 image string for key {key}.")
+      named_images.append((
+          key.removeprefix(constants.IMAGE_ENCODED_OBS_PREFIX),
+          base64.b64decode(value),
+      ))
+    else:
+      remaining[key] = value
+  return SplitJsonPayload(
+      named_images=tuple(named_images), json_text=json.dumps(remaining)
+  )
+
+
+def extract_action_json_from_texts(texts: Sequence[str]) -> str:
+  """Extracts the JSON action response string from Live server text parts.
+
+  Args:
+    texts: Sequence of text strings emitted by the Live server in a turn.
+
+  Returns:
+    JSON string containing an `action_chunk` field.
+
+  Raises:
+    ValueError: If no text contains a valid JSON object with an action chunk.
+  """
+  for text in texts:
+    if not text:
+      continue
+    try:
+      res_json = json.loads(text)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+      continue
+    if (
+        isinstance(res_json, dict)
+        and constants.ACTION_CHUNK_RESPONSE_KEY in res_json
+    ):
+      return text
+  raise ValueError(f"No action chunk found in response texts: {texts}")
 
 
 def decode_action_chunk_payload(

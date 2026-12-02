@@ -168,6 +168,13 @@ def _encode_observations_and_pack_images(
         f'{constants.IMAGE_ENCODED_OBS_PREFIX}{image_obs_name}'
     ] = i
     image = observation[image_obs_name]
+    if (
+        isinstance(image, np.ndarray)
+        and image.dtype == object
+        and image.size == 1
+        and isinstance(image.item(), bytes)
+    ):
+      image = image.item()
 
     if isinstance(image, (np.ndarray, tf.Tensor, jax.Array)):
       # First convert to numpy array if it is a JAX array or Tensor. This
@@ -186,6 +193,8 @@ def _encode_observations_and_pack_images(
             f'Image {image_obs_name} has {image_dim} dimensions, but should'
             ' be 3.'
         )
+      if image.dtype == object:
+        image = np.asarray(image, dtype=np.uint8)
     elif isinstance(image, bytes):
       pass  # can directly take encoded image bytes.
     else:

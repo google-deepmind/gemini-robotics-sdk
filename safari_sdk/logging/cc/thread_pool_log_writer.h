@@ -103,6 +103,25 @@ class ThreadPoolLogWriter {
   // This method is thread-safe.
   absl::Status FinalizeEpisode(absl::string_view episode_uuid);
 
+  // Blocks until all episode and session data enqueued so far has been
+  // written to the open MCAP file handles. Unlike Stop(), this does not close
+  // any file handles, so writing can continue into the same files afterwards.
+  // Buffered MCAP chunks are not forced to disk. Returns immediately if the
+  // worker threads have not been started.
+  // This method is thread-safe with respect to the Enqueue* methods, but must
+  // not be called concurrently with Start() or Stop().
+  void Flush() ABSL_LOCKS_EXCLUDED(pending_ops_mutex_, file_handles_mutex_);
+
+  // Blocks until all data enqueued so far for `episode_uuid` has been written,
+  // then returns the number of MCAP shards opened so far for the episode's
+  // currently open file handle (shard_index + 1), or 0 if no file handle is
+  // open for the episode. Returns immediately if the worker threads have not
+  // been started.
+  // This method is thread-safe with respect to the Enqueue* methods, but must
+  // not be called concurrently with Start() or Stop().
+  int64_t GetNumShards(absl::string_view episode_uuid)
+      ABSL_LOCKS_EXCLUDED(pending_ops_mutex_, file_handles_mutex_);
+
   // Enqueues EpisodeData onto the internal queue.
   // This method is thread-safe.
   void EnqueueEpisodeData(std::unique_ptr<EpisodeData> episode_data,

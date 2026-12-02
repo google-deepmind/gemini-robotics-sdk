@@ -45,6 +45,7 @@ class StreamLogger(
       policy_environment_metadata_params: (
           session_metadata_lib.PolicyEnvironmentMetadataParams | None
       ) = None,
+      use_cc_extension: bool = True,
   ):
     super().__init__(
         agent_id=agent_id,
@@ -55,7 +56,13 @@ class StreamLogger(
         file_shard_size_limit_bytes=file_shard_size_limit_bytes,
         message_queue_size_limit=message_queue_size_limit,
         mcap_chunk_size_bytes=mcap_chunk_size_bytes,
+        use_cc_extension=use_cc_extension,
     )
+
+    self._required_topics: set[str] = set(required_topics)
+    self._all_topics: set[str] = self._required_topics.union(
+        optional_topics or []
+    ).union({constants.SYNC_TOPIC_NAME})
 
     # Tracks the time of the most recent message on each topic.
     # Protected by self._sync_message_lock.
@@ -83,21 +90,20 @@ class StreamLogger(
     return True
 
   def _add_metadata_to_session(self) -> None:
-    if self._session is None:
+    session = self.session
+    if session is None:
       return
 
     if self._session_metadata_config is not None:
       session_metadata_lib.add_or_overwrite_session_metadata(
-          self._session, self._session_metadata_config
+          session, self._session_metadata_config
       )
 
     if self._policy_environment_metadata_params is not None:
       feature_specs = session_metadata_lib.create_feature_specs_proto(
           self._policy_environment_metadata_params
       )
-      self._session.policy_environment_metadata.feature_specs.CopyFrom(
-          feature_specs
-      )
+      session.policy_environment_metadata.feature_specs.CopyFrom(feature_specs)
 
   def start_session(
       self,
@@ -122,7 +128,6 @@ class StreamLogger(
   def stop_session(self, stop_nsec: int) -> None:
     self._add_metadata_to_session()
     super().stop_session(stop_nsec=stop_nsec)
-    self._session_started = False
 
   def write_sync_message(self, publish_time_nsec: int) -> None:
     if not self.has_received_all_required_topics():

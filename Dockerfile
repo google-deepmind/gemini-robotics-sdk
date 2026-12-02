@@ -46,8 +46,9 @@ ENV CCACHE_BASEDIR="/tmp/safari_sdk"
 
 COPY . .
 
-# 3. Run build to populate /opt/gdmr/build/cache and /root/.cache/ccache
-RUN python3.12 -m pip install ./safari_sdk
+# 3. Run build to populate /opt/gdmr/build/cache and /opt/gdmr/ccache
+RUN ./scripts/build_wheel.sh --python-version 3.12
+RUN python3.12 -m pip install --no-deps --no-index ./wheelhouse/*.whl
 
 # ==============================================================================
 # STAGE 3: Final CI Runner

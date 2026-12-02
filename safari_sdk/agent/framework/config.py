@@ -41,11 +41,7 @@ class AgentFrameworkConfig:
   # General configuration
   # API key for the Gemini Live and Gemini API.
   api_key: str | None = None
-  # Base URL of the Gemini Live and Gemini API. For example: prod:
-  # https://generativelanguage.googleapis.com, autopush:
-  # https://autopush-generativelanguage.sandbox.googleapis.com, staging:
-  # https://staging-generativelanguage.sandbox.googleapis.com, preprod:
-  # https://preprod-generativelanguage.googleapis.com
+  # Base URL of the Gemini Live and Gemini API.
   base_url: str = 'https://generativelanguage.googleapis.com'
   # The logging level to use.
   log_level: str = 'INFO'
@@ -109,7 +105,7 @@ class AgentFrameworkConfig:
   # limited to 2 minutes. Exceeding these limits will terminate the session
   # (and therefore, the connection), but you can use context window compression
   # to extend sessions to an unlimited amount of time. See details here:
-  # https://ai.google.dev/api/live#contextwindowcompressionconfig.
+  # https://aistudio.google.com/api-reference/live#ContextWindowCompressionConfig.
   enable_context_window_compression: bool = False
   # The interval in seconds for streaming images to the Gemini Live model.
   gemini_live_image_streaming_interval_seconds: float = 1.0

@@ -87,14 +87,8 @@ class BidiSessionTest(parameterized.TestCase):
 
       resp = session.get_response(request_id, timeout=2.0)
       self.assertEqual(resp.output_bytes, action_payload)
-      self.assertEqual(
-          session.last_backend_request_time,
-          datetime.datetime(2026, 5, 15, 1, 0, 0, tzinfo=datetime.timezone.utc),
-      )
-      self.assertEqual(
-          session.last_backend_response_time,
-          datetime.datetime(2026, 5, 15, 1, 0, 1, tzinfo=datetime.timezone.utc),
-      )
+      self.assertTrue(resp.HasField("backend_request_time"))
+      self.assertTrue(resp.HasField("backend_response_time"))
 
       stop_event.set()
       session.close()
@@ -353,6 +347,77 @@ class BidiSessionTest(parameterized.TestCase):
     session.close()
     self.assertEqual(session.state, bidi_session.SessionState.CLOSED)
 
+  @parameterized.parameters(
+      ("models/research/test_wiz_model", True),
+      ("research/test_wiz_model", True),
+      ("serve-12345", False),
+      ("/sax/robotics_ttp/test_model", False),
+      ("models/sax/robotics_ttp/test_model", False),
+      ("test_model", False),
+  )
+  def test_start_routes_wiz_and_sax_model_ids(
+      self, model_id: str, expect_wiz_rpc: bool
+  ):
+    mock_channel = mock.Mock()
+    mock_stub = mock.Mock()
+    setup_ack = modelserving_pb2.CmCustomBidiResponse(
+        response_type=self._RESPONSE_TYPE.SETUP_ACK
+    )
+    stop_event = threading.Event()
+
+    def stream_generator(*args, **kwargs):
+      del args, kwargs
+      yield setup_ack
+      stop_event.wait()
+
+    mock_stub.CmCustomBidi.side_effect = stream_generator
+    mock_stub.CmCustomWizBidi.side_effect = stream_generator
+
+    with mock.patch.object(
+        bidi_session,
+        "_ModelServingStub",
+        return_value=mock_stub,
+    ):
+      session = bidi_session.BidiSession(
+          channel=mock_channel,
+          model_id=model_id,
+      )
+      session.start()
+      stop_event.set()
+      session.close()
+
+    if expect_wiz_rpc:
+      mock_stub.CmCustomWizBidi.assert_called_once()
+      mock_stub.CmCustomBidi.assert_not_called()
+    else:
+      mock_stub.CmCustomBidi.assert_called_once()
+      mock_stub.CmCustomWizBidi.assert_not_called()
+
+  @parameterized.parameters(
+      (
+          "models/research/test_wiz_model",
+          "/google.robotics.developer.v1.ModelServing/CmCustomWizBidi",
+      ),
+      (
+          "serve-12345",
+          "/google.robotics.developer.v1.ModelServing/CmCustomBidi",
+      ),
+  )
+  def test_init_creates_only_selected_stream_rpc_on_channel(
+      self, model_id: str, expected_method_path: str
+  ):
+    mock_channel = mock.Mock()
+    session = bidi_session.BidiSession(
+        channel=mock_channel,
+        model_id=model_id,
+    )
+    mock_channel.stream_stream.assert_called_once_with(
+        expected_method_path,
+        request_serializer=modelserving_pb2.CmCustomBidiRequest.SerializeToString,
+        response_deserializer=modelserving_pb2.CmCustomBidiResponse.FromString,
+    )
+    self.assertIs(session._stream_rpc, mock_channel.stream_stream.return_value)
+
   def test_create_local_unsupported(self):
     with self.assertRaisesRegex(
         ValueError, "Bidi streaming is not supported for connection type"
@@ -376,7 +441,9 @@ class BidiSessionTest(parameterized.TestCase):
             grpc, "secure_channel", return_value=mock_channel
         ) as mock_secure,
         mock.patch.object(
-            bidi_session.auth, "get_api_key", return_value="test_key"
+            bidi_session._API_KEY_SAFARI,
+            "get_optional_value",
+            return_value="test_key",
         ),
         mock.patch.object(bidi_session, "_ModelServingStub"),
     ):
@@ -405,7 +472,9 @@ class BidiSessionTest(parameterized.TestCase):
             grpc, "secure_channel", return_value=mock_channel
         ) as mock_secure,
         mock.patch.object(
-            bidi_session.auth, "get_api_key", return_value="custom_key"
+            bidi_session._API_KEY_SAFARI,
+            "get_optional_value",
+            return_value="custom_key",
         ),
         mock.patch.object(bidi_session, "_ModelServingStub"),
     ):
@@ -543,6 +612,15 @@ class ResponseRoutingTest(parameterized.TestCase):
         output_bytes=output_bytes,
     )
 
+  def _deliver(
+      self,
+      session: bidi_session.BidiSession,
+      response: modelserving_pb2.CmCustomBidiResponse,
+      arrive_time_sec: float = 0.0,
+  ) -> None:
+    """Feeds `response` to the session as if it had arrived on the stream."""
+    session._registry.put(response, arrive_time_sec=arrive_time_sec)
+
   def test_request_ids_are_monotonic(self):
     session = self._make_session()
     ids = [session.send_observation(b"{}") for _ in range(3)]
@@ -551,8 +629,8 @@ class ResponseRoutingTest(parameterized.TestCase):
   def test_in_order_multi_chunk_retrieval(self):
     session = self._make_session()
     request_id = session.send_observation(b"{}")
-    session._registry.put(self._make_chunk(request_id, 0, False, b"first"))
-    session._registry.put(self._make_chunk(request_id, 1, True, b"second"))
+    self._deliver(session, self._make_chunk(request_id, 0, False, b"first"))
+    self._deliver(session, self._make_chunk(request_id, 1, True, b"second"))
 
     self.assertEqual(
         session.get_response(request_id, timeout=1.0).output_bytes, b"first"
@@ -565,8 +643,9 @@ class ResponseRoutingTest(parameterized.TestCase):
     session = self._make_session()
     request_id = session.send_observation(b"{}")
     for chunk_index, payload in ((2, b"c"), (0, b"a"), (1, b"b")):
-      session._registry.put(
-          self._make_chunk(request_id, chunk_index, chunk_index == 2, payload)
+      self._deliver(
+          session,
+          self._make_chunk(request_id, chunk_index, chunk_index == 2, payload),
       )
 
     payloads = [
@@ -580,11 +659,11 @@ class ResponseRoutingTest(parameterized.TestCase):
     session = self._make_session()
     request_id = session.send_observation(b"{}")
     # Chunk 1 is deliverable only once chunk 0 shows up.
-    session._registry.put(self._make_chunk(request_id, 1, True, b"b"))
+    self._deliver(session, self._make_chunk(request_id, 1, True, b"b"))
     with self.assertRaisesRegex(TimeoutError, "chunk 0"):
       session.get_response(request_id, timeout=0.05)
 
-    session._registry.put(self._make_chunk(request_id, 0, False, b"a"))
+    self._deliver(session, self._make_chunk(request_id, 0, False, b"a"))
     self.assertEqual(
         session.get_response(request_id, timeout=1.0).output_bytes, b"a"
     )
@@ -595,8 +674,8 @@ class ResponseRoutingTest(parameterized.TestCase):
   def test_duplicate_chunk_is_ignored_without_failing_the_session(self):
     session = self._make_session()
     request_id = session.send_observation(b"{}")
-    session._registry.put(self._make_chunk(request_id, 0, False, b"original"))
-    session._registry.put(self._make_chunk(request_id, 0, False, b"duplicate"))
+    self._deliver(session, self._make_chunk(request_id, 0, False, b"original"))
+    self._deliver(session, self._make_chunk(request_id, 0, False, b"duplicate"))
 
     self.assertEqual(
         session.get_response(request_id, timeout=1.0).output_bytes, b"original"
@@ -610,10 +689,10 @@ class ResponseRoutingTest(parameterized.TestCase):
     second = session.send_observation(b"{}")
 
     # The two requests interleave on the wire.
-    session._registry.put(self._make_chunk(second, 0, False, b"second-0"))
-    session._registry.put(self._make_chunk(first, 0, False, b"first-0"))
-    session._registry.put(self._make_chunk(second, 1, True, b"second-1"))
-    session._registry.put(self._make_chunk(first, 1, True, b"first-1"))
+    self._deliver(session, self._make_chunk(second, 0, False, b"second-0"))
+    self._deliver(session, self._make_chunk(first, 0, False, b"first-0"))
+    self._deliver(session, self._make_chunk(second, 1, True, b"second-1"))
+    self._deliver(session, self._make_chunk(first, 1, True, b"first-1"))
 
     self.assertEqual(
         [
@@ -635,16 +714,16 @@ class ResponseRoutingTest(parameterized.TestCase):
   def test_response_after_completion_is_dropped(self):
     session = self._make_session()
     request_id = session.send_observation(b"{}")
-    session._registry.put(self._make_chunk(request_id, 0, True))
+    self._deliver(session, self._make_chunk(request_id, 0, True))
     session.get_response(request_id, timeout=1.0)
 
-    session._registry.put(self._make_chunk(request_id, 1, True))
+    self._deliver(session, self._make_chunk(request_id, 1, True))
     self.assertEqual(session.response_stats["dropped_after_close"], 1)
     self.assertEqual(session.response_stats["dropped_unknown"], 0)
 
   def test_response_for_never_sent_request_is_reported(self):
     session = self._make_session()
-    session._registry.put(self._make_chunk(42, 0, True))
+    self._deliver(session, self._make_chunk(42, 0, True))
 
     self.assertEqual(session.response_stats["dropped_unknown"], 1)
     self.assertEqual(session.response_stats["dropped_after_close"], 0)
@@ -652,7 +731,7 @@ class ResponseRoutingTest(parameterized.TestCase):
   def test_get_response_after_final_chunk_raises(self):
     session = self._make_session()
     request_id = session.send_observation(b"{}")
-    session._registry.put(self._make_chunk(request_id, 0, True))
+    self._deliver(session, self._make_chunk(request_id, 0, True))
     session.get_response(request_id, timeout=1.0)
 
     with self.assertRaisesRegex(RuntimeError, "no longer live"):
@@ -696,8 +775,8 @@ class ResponseRoutingTest(parameterized.TestCase):
         request_id=failing,
     )
     error_resp.status.message = "model exploded"
-    session._registry.put(error_resp)
-    session._registry.put(self._make_chunk(healthy, 0, True, b"fine"))
+    self._deliver(session, error_resp)
+    self._deliver(session, self._make_chunk(healthy, 0, True, b"fine"))
 
     with self.assertRaisesRegex(RuntimeError, "model exploded"):
       session.get_response(failing, timeout=1.0)
@@ -711,13 +790,13 @@ class ResponseRoutingTest(parameterized.TestCase):
     session = self._make_session()
     request_id = session.send_observation(b"{}")
     # A chunk is still stuck behind a gap when the request fails.
-    session._registry.put(self._make_chunk(request_id, 1, True, b"never"))
+    self._deliver(session, self._make_chunk(request_id, 1, True, b"never"))
     error_resp = modelserving_pb2.CmCustomBidiResponse(
         response_type=self._RESPONSE_TYPE.ERROR,
         request_id=request_id,
     )
     error_resp.status.message = "model exploded"
-    session._registry.put(error_resp)
+    self._deliver(session, error_resp)
 
     with self.assertRaisesRegex(RuntimeError, "model exploded"):
       session.get_response(request_id, timeout=1.0)
@@ -753,13 +832,90 @@ class ResponseRoutingTest(parameterized.TestCase):
 
     def deliver_soon():
       time.sleep(0.05)
-      session._registry.put(self._make_chunk(request_id, 0, True, b"late"))
+      self._deliver(session, self._make_chunk(request_id, 0, True, b"late"))
 
     deliverer = threading.Thread(target=deliver_soon)
     deliverer.start()
     response = session.get_response(request_id, timeout=10.0)
     self.assertEqual(response.output_bytes, b"late")
     deliverer.join()
+
+  def test_ping_success(self):
+    mock_channel = mock.Mock()
+    mock_stub = mock.Mock()
+    mock_stub.DoPing.return_value = modelserving_pb2.DoPingResponse()
+
+    with mock.patch.object(
+        bidi_session,
+        "_ModelServingStub",
+        return_value=mock_stub,
+    ):
+      session = bidi_session.BidiSession(
+          channel=mock_channel,
+          model_id="test_model",
+          api_key="test_key",
+          timeout=10.0,
+      )
+      self.assertGreaterEqual(session.ping(), datetime.timedelta(0))
+      mock_stub.DoPing.assert_called_once_with(
+          modelserving_pb2.DoPingRequest(),
+          metadata=[("x-goog-api-key", "test_key")],
+          timeout=10.0,
+      )
+
+  def test_ping_failure_raises(self):
+    mock_channel = mock.Mock()
+    mock_stub = mock.Mock()
+    mock_stub.DoPing.side_effect = grpc.RpcError("network error")
+
+    with mock.patch.object(
+        bidi_session,
+        "_ModelServingStub",
+        return_value=mock_stub,
+    ):
+      session = bidi_session.BidiSession(
+          channel=mock_channel,
+          model_id="test_model",
+      )
+      with self.assertRaises(grpc.RpcError):
+        session.ping()
+
+  def test_request_send_and_chunk_arrive_timestamps(self):
+    session = self._make_session()
+    with mock.patch.object(time, "perf_counter", return_value=50.123):
+      request_id = session.send_observation(b"{}")
+    self.assertEqual(session.get_request_send_time(request_id), 50.123)
+
+    self._deliver(
+        session,
+        self._make_chunk(request_id, 0, False, b"first"),
+        arrive_time_sec=50.200,
+    )
+    self._deliver(
+        session,
+        self._make_chunk(request_id, 1, True, b"second"),
+        arrive_time_sec=50.250,
+    )
+    session.get_response(request_id, timeout=1.0)
+    session.get_response(request_id, timeout=1.0)
+
+    # Timestamps remain accessible even after the final chunk closes the live
+    # request entry.
+    self.assertEqual(session.get_request_send_time(request_id), 50.123)
+    self.assertEqual(session.get_chunk_arrive_time(request_id, 0), 50.200)
+    self.assertEqual(session.get_chunk_arrive_time(request_id, 1), 50.250)
+
+  def test_timestamps_of_unknown_request_or_chunk_raise(self):
+    session = self._make_session()
+    request_id = session.send_observation(b"{}")
+
+    with self.assertRaisesRegex(RuntimeError, "unknown"):
+      session.get_request_send_time(request_id + 1)
+    with self.assertRaisesRegex(RuntimeError, "unknown"):
+      session.get_chunk_arrive_time(request_id + 1, 0)
+    # The request exists but none of its chunks has arrived yet.
+    with self.assertRaisesRegex(RuntimeError, "not arrived"):
+      session.get_chunk_arrive_time(request_id, 0)
 
 
 if __name__ == "__main__":

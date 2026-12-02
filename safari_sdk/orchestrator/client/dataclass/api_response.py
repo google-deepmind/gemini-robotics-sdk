@@ -49,6 +49,7 @@ class OrchestratorAPIResponse:
       the current robot job.
     robot_job_id: Robot job ID for the current robot job and work unit.
     launch_command: Launch command for the current robot job.
+    robot_job_priority: Priority of the current robot job.
     work_unit_id: Work unit ID for the current work unit.
     work_unit: Actual WorkUnit dataclass object, containing all the values of
       the current work unit.
@@ -61,12 +62,13 @@ class OrchestratorAPIResponse:
     visual_overlay_image: Image with visual overlay drawn on it.
     artifact: Artifact information for the current work unit.
     workcell_state: Current RUI workcell state.
-    robot_stage: Current Orca status of the robot.
     artifact_uri: Download URI for the specified artifact.
     latest_robot_release_configs: Latest robot release configs for the fleet.
     artifact_id: Artifact ID for the uploaded text log artifact.
     event_id: Event ID for the recorded robot event.
     permitted_job_type_codes: Permitted job type codes for the robot.
+    status_id: Current EntityStatus ID of the robot in Orca.
+    accountable_group_id: Current AccountableGroup ID of the robot in Orca.
   """
 
   success: bool = False
@@ -79,6 +81,7 @@ class OrchestratorAPIResponse:
   robot_job: robot_job_data.RobotJob | None = None
   robot_job_id: str | None = None
   launch_command: str | None = None
+  robot_job_priority: str | None = None
   work_unit_id: str | None = None
   work_unit: work_unit_data.WorkUnit | None = None
   work_unit_stage: work_unit_data.WorkUnitStage | None = None
@@ -89,9 +92,10 @@ class OrchestratorAPIResponse:
   visual_overlay_image: Image.Image | np.ndarray | bytes | None = None
   artifact: artifact_data.Artifact | None = None
   workcell_state: str | None = None
-  robot_stage: str | None = None
   artifact_uri: str | None = None
   latest_robot_release_configs: list[work_unit_data.KvMsg] | None = None
   artifact_id: str | None = None
   event_id: str | None = None
   permitted_job_type_codes: list[str] | None = None
+  status_id: str | None = None
+  accountable_group_id: str | None = None

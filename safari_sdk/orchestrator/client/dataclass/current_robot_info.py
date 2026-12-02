@@ -32,9 +32,10 @@ class CurrentRobotInfoResponse:
   robotJobId: str | None = None
   workUnitId: str | None = None
   stage: work_unit.WorkUnitStage | None = None
-  robotStage: str | None = None
   latestRobotReleaseConfigs: list[work_unit.KvMsg] | None = None
   permittedJobTypeCodes: list[str] | None = None
+  statusId: str | None = None
+  accountableGroupId: str | None = None
 
   def __post_init__(self):
     if self.stage is None:

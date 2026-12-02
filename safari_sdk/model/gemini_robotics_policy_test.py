@@ -13,6 +13,7 @@
 #  limitations under the License.
 
 import threading
+import time
 from unittest import mock
 
 from absl import flags
@@ -22,7 +23,6 @@ import dm_env
 from dm_env import specs
 from gdm_robotics.interfaces import types as gdmr_types
 import numpy as np
-
 
 from safari_sdk.model import additional_observations_provider
 from safari_sdk.model import constants
@@ -1194,8 +1194,421 @@ class GeminiRoboticsPolicyTest(parameterized.TestCase):
         },
     )
 
-    with self.assertRaises(ValueError):
+    with self.assertRaisesRegex(ValueError, "must be at least"):
       policy.step_spec(timestep_spec)
+    policy.close()
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="without_resampling",
+          resample_factor=None,
+          actions_size=4,
+      ),
+      dict(
+          testcase_name="with_resampling",
+          resample_factor=2.0,
+          actions_size=5,
+      ),
+  )
+  def test_action_conditioning_chunk_length_allows_exact_minimum(
+      self, resample_factor, actions_size
+  ):
+    model_interface = mock.create_autospec(model_interface_lib.ModelInterface)
+
+    policy = gemini_robotics_policy.GeminiRoboticsPolicy(
+        serve_id="test_serve_id",
+        task_instruction_key="test_instruction_key",
+        image_observation_keys=("test_camera_1",),
+        proprioceptive_observation_keys=("test_joint_1",),
+        min_replan_interval=2,
+        inference_mode=constants.InferenceMode.ASYNCHRONOUS,
+        action_conditioning_chunk_length=2,
+        action_conditioning_resample_factor=resample_factor,
+        model_interface=model_interface,
+    )
+    model_interface.query_model.return_value = np.zeros((actions_size, 1))
+
+    timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward={},
+        discount={},
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "test_camera_1": specs.Array(shape=(100, 100, 3), dtype=np.uint8),  # pyrefly: ignore[bad-assignment]
+            "test_joint_1": specs.Array(shape=(1,), dtype=np.float32),  # pyrefly: ignore[bad-assignment]
+            "test_instruction_key": specs.StringArray(()),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+
+    (action_spec, _), _ = policy.step_spec(timestep_spec)
+    self.assertEqual(action_spec.shape, (1,))  # pyrefly: ignore[missing-attribute]
+    policy.close()
+
+  def test_step_async_stall_replans_immediately_with_full_conditioning(self):
+    model_interface = mock.create_autospec(model_interface_lib.ModelInterface)
+
+    # Exact-fit horizon: min_replan_interval (2) + conditioning_length (2) = 4.
+    policy = gemini_robotics_policy.GeminiRoboticsPolicy(
+        serve_id="test_serve_id",
+        task_instruction_key="test_instruction_key",
+        image_observation_keys=("test_camera_1",),
+        proprioceptive_observation_keys=("test_joint_1",),
+        min_replan_interval=2,
+        inference_mode=constants.InferenceMode.ASYNCHRONOUS,
+        action_conditioning_chunk_length=2,
+        model_interface=model_interface,
+    )
+
+    chunk_warmup = np.zeros((4, 1), dtype=np.float32)
+    chunk_1 = np.array([[1.0], [2.0], [3.0], [4.0]], dtype=np.float32)
+    chunk_2 = np.array([[3.0], [4.0], [5.0], [6.0]], dtype=np.float32)
+    chunk_3 = np.array([[5.0], [6.0], [7.0], [8.0]], dtype=np.float32)
+    chunk_4 = np.array([[7.0], [8.0], [9.0], [10.0]], dtype=np.float32)
+
+    rpc2_started = threading.Event()
+    rpc2_release = threading.Event()
+    rpc3_started = threading.Event()
+    rpc3_release = threading.Event()
+    recorded_observations = []
+    call_count = 0
+
+    def query_model_side_effect(obs):
+      nonlocal call_count
+      call_count += 1
+      recorded_observations.append(dict(obs))
+      if call_count == 1:
+        return chunk_warmup
+      if call_count == 2:
+        return chunk_1
+      if call_count == 3:
+        rpc2_started.set()
+        self.assertTrue(rpc2_release.wait(timeout=5.0))
+        return chunk_2
+      if call_count == 4:
+        rpc3_started.set()
+        self.assertTrue(rpc3_release.wait(timeout=5.0))
+        return chunk_3
+      return chunk_4
+
+    model_interface.query_model.side_effect = query_model_side_effect
+
+    timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward={},
+        discount={},
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "test_camera_1": specs.Array(shape=(10, 10, 3), dtype=np.uint8),  # pyrefly: ignore[bad-assignment]
+            "test_joint_1": specs.Array(shape=(1,), dtype=np.float32),  # pyrefly: ignore[bad-assignment]
+            "test_instruction_key": specs.StringArray(()),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+    policy.step_spec(timestep_spec)
+    policy_state = policy.initial_state()
+
+    observation = {
+        "test_camera_1": np.zeros((10, 10, 3), dtype=np.uint8),
+        "test_joint_1": np.array([0.0], dtype=np.float32),
+        "test_instruction_key": np.array(
+            "test_task_instruction", dtype=np.object_
+        ),
+    }
+
+    try:
+      # Steps 1 and 2 execute the unconditioned prefix [1.0], [2.0] of chunk_1.
+      (action, _), policy_state = policy.step(
+          dm_env.restart(observation=observation), policy_state
+      )
+      np.testing.assert_equal(action, [1.0])
+      (action, _), policy_state = policy.step(
+          dm_env.transition(reward=0.0, discount=1.0, observation=observation),
+          policy_state,
+      )
+      np.testing.assert_equal(action, [2.0])
+
+      # Step 3 triggers overlapped RPC #2 (conditioned on [[3.0], [4.0]]) and
+      # consumes [3.0].
+      (action, extra), policy_state = policy.step(
+          dm_env.transition(reward=0.0, discount=1.0, observation=observation),
+          policy_state,
+      )
+      np.testing.assert_equal(action, [3.0])
+      np.testing.assert_equal(
+          extra["inference_sent"], np.array(1, dtype=np.uint8)  # pyrefly: ignore[bad-index]
+      )
+      self.assertTrue(rpc2_started.wait(timeout=5.0))
+      np.testing.assert_allclose(
+          recorded_observations[2][constants.CONDITIONING_ENCODED_OBS_KEY],
+          [[3.0], [4.0]],
+      )
+
+      # Step 4 consumes the final action [4.0] of chunk_1 while RPC #2 is still
+      # in flight.
+      (action, extra), policy_state = policy.step(
+          dm_env.transition(reward=0.0, discount=1.0, observation=observation),
+          policy_state,
+      )
+      np.testing.assert_equal(action, [4.0])
+      np.testing.assert_equal(
+          extra["actions_left"], np.array(0, dtype=np.int32)  # pyrefly: ignore[bad-index]
+      )
+
+      # Step 5 enters _step_async with actions_left == 0 while RPC #2 is still
+      # running. Wrap future.result so we deterministically release RPC #2 only
+      # after Step 5 has entered the blocking stall wait.
+      in_flight_future = policy._future
+      self.assertIsNotNone(in_flight_future)
+      assert in_flight_future is not None
+      self.assertFalse(in_flight_future.done())
+
+      entered_blocking_wait = threading.Event()
+      original_result = in_flight_future.result
+
+      def notify_and_wait(*args, **kwargs):
+        entered_blocking_wait.set()
+        return original_result(*args, **kwargs)
+
+      step5_results = []
+
+      def run_step5():
+        with mock.patch.object(
+            in_flight_future, "result", side_effect=notify_and_wait
+        ):
+          step5_results.append(
+              policy.step(
+                  dm_env.transition(
+                      reward=0.0, discount=1.0, observation=observation
+                  ),
+                  policy_state,
+              )
+          )
+
+      step5_thread = threading.Thread(target=run_step5)
+      step5_thread.start()
+      self.assertTrue(entered_blocking_wait.wait(timeout=5.0))
+      rpc2_release.set()
+      step5_thread.join(timeout=5.0)
+      self.assertFalse(step5_thread.is_alive())
+
+      (action, extra), policy_state = step5_results[0]
+      # Step 5 must record the stall, immediately dispatch RPC #3 with both
+      # conditioning actions [[5.0], [6.0]] BEFORE consuming [5.0], and then
+      # return [5.0] with 1 action left.
+      self.assertEqual(policy.episode_statistics.action_stall_count, 1)
+      np.testing.assert_equal(action, [5.0])
+      np.testing.assert_equal(
+          extra["inference_sent"], np.array(1, dtype=np.uint8)  # pyrefly: ignore[bad-index]
+      )
+      np.testing.assert_equal(
+          extra["actions_left"], np.array(1, dtype=np.int32)  # pyrefly: ignore[bad-index]
+      )
+      self.assertTrue(rpc3_started.wait(timeout=5.0))
+      np.testing.assert_allclose(
+          recorded_observations[3][constants.CONDITIONING_ENCODED_OBS_KEY],
+          [[5.0], [6.0]],
+      )
+
+      # Step 6 executes [6.0] overlapped with RPC #3 without sending another
+      # inference request.
+      (action, extra), policy_state = policy.step(
+          dm_env.transition(reward=0.0, discount=1.0, observation=observation),
+          policy_state,
+      )
+      np.testing.assert_equal(action, [6.0])
+      np.testing.assert_equal(
+          extra["inference_sent"], np.array(0, dtype=np.uint8)  # pyrefly: ignore[bad-index]
+      )
+      np.testing.assert_equal(
+          extra["actions_left"], np.array(0, dtype=np.int32)  # pyrefly: ignore[bad-index]
+      )
+
+      # Finish RPC #3 before Step 7 so Step 7 transitions cleanly to chunk_3[2]
+      # ([7.0]) without another stall.
+      rpc3_future = policy._future
+      self.assertIsNotNone(rpc3_future)
+      assert rpc3_future is not None
+      rpc3_release.set()
+      rpc3_future.result(timeout=5.0)
+
+      (action, extra), _ = policy.step(
+          dm_env.transition(reward=0.0, discount=1.0, observation=observation),
+          policy_state,
+      )
+      np.testing.assert_equal(action, [7.0])
+      self.assertEqual(policy.episode_statistics.action_stall_count, 1)
+      np.testing.assert_equal(
+          extra["inference_sent"], np.array(1, dtype=np.uint8)  # pyrefly: ignore[bad-index]
+      )
+    finally:
+      rpc2_release.set()
+      rpc3_release.set()
+      policy.close()
+
+  def test_step_async_stall_waits_for_min_replan_interval_when_actions_remain(
+      self,
+  ):
+    model_interface = mock.create_autospec(model_interface_lib.ModelInterface)
+
+    # With horizon 5 = min_replan_interval (3) + conditioning_length (2), only 2
+    # actions execute while RPC #2 is in flight, so _current_action_index
+    # becomes 2 < min_replan_interval (3) on the stall step.
+    policy = gemini_robotics_policy.GeminiRoboticsPolicy(
+        serve_id="test_serve_id",
+        task_instruction_key="test_instruction_key",
+        image_observation_keys=("test_camera_1",),
+        proprioceptive_observation_keys=("test_joint_1",),
+        min_replan_interval=3,
+        inference_mode=constants.InferenceMode.ASYNCHRONOUS,
+        action_conditioning_chunk_length=2,
+        model_interface=model_interface,
+    )
+
+    chunk_warmup = np.zeros((5, 1), dtype=np.float32)
+    chunk_1 = np.array(
+        [[1.0], [2.0], [3.0], [4.0], [5.0]], dtype=np.float32
+    )
+    chunk_2 = np.array(
+        [[4.0], [5.0], [6.0], [7.0], [8.0]], dtype=np.float32
+    )
+    chunk_3 = np.array(
+        [[7.0], [8.0], [9.0], [10.0], [11.0]], dtype=np.float32
+    )
+
+    rpc2_started = threading.Event()
+    rpc2_release = threading.Event()
+    recorded_observations = []
+    call_count = 0
+
+    def query_model_side_effect(obs):
+      nonlocal call_count
+      call_count += 1
+      recorded_observations.append(dict(obs))
+      if call_count == 1:
+        return chunk_warmup
+      if call_count == 2:
+        return chunk_1
+      if call_count == 3:
+        rpc2_started.set()
+        self.assertTrue(rpc2_release.wait(timeout=5.0))
+        return chunk_2
+      return chunk_3
+
+    model_interface.query_model.side_effect = query_model_side_effect
+
+    timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward={},
+        discount={},
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "test_camera_1": specs.Array(shape=(10, 10, 3), dtype=np.uint8),  # pyrefly: ignore[bad-assignment]
+            "test_joint_1": specs.Array(shape=(1,), dtype=np.float32),  # pyrefly: ignore[bad-assignment]
+            "test_instruction_key": specs.StringArray(()),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+    policy.step_spec(timestep_spec)
+    policy_state = policy.initial_state()
+
+    observation = {
+        "test_camera_1": np.zeros((10, 10, 3), dtype=np.uint8),
+        "test_joint_1": np.array([0.0], dtype=np.float32),
+        "test_instruction_key": np.array(
+            "test_task_instruction", dtype=np.object_
+        ),
+    }
+
+    try:
+      # Steps 1..3 execute [1.0], [2.0], [3.0].
+      (action, _), policy_state = policy.step(
+          dm_env.restart(observation=observation), policy_state
+      )
+      np.testing.assert_equal(action, [1.0])
+      for expected in ([2.0], [3.0]):
+        (action, _), policy_state = policy.step(
+            dm_env.transition(
+                reward=0.0, discount=1.0, observation=observation
+            ),
+            policy_state,
+        )
+        np.testing.assert_equal(action, expected)
+
+      # Step 4 triggers RPC #2 (conditioned on [[4.0], [5.0]]) and consumes
+      # [4.0]; Step 5 consumes [5.0] leaving actions_left == 0 after 2 actions
+      # executed during RPC #2.
+      (action, _), policy_state = policy.step(
+          dm_env.transition(reward=0.0, discount=1.0, observation=observation),
+          policy_state,
+      )
+      np.testing.assert_equal(action, [4.0])
+      self.assertTrue(rpc2_started.wait(timeout=5.0))
+      (action, _), policy_state = policy.step(
+          dm_env.transition(reward=0.0, discount=1.0, observation=observation),
+          policy_state,
+      )
+      np.testing.assert_equal(action, [5.0])
+
+      in_flight_future = policy._future
+      self.assertIsNotNone(in_flight_future)
+      assert in_flight_future is not None
+      entered_blocking_wait = threading.Event()
+      original_result = in_flight_future.result
+
+      def notify_and_wait(*args, **kwargs):
+        entered_blocking_wait.set()
+        return original_result(*args, **kwargs)
+
+      step6_results = []
+
+      def run_step6():
+        with mock.patch.object(
+            in_flight_future, "result", side_effect=notify_and_wait
+        ):
+          step6_results.append(
+              policy.step(
+                  dm_env.transition(
+                      reward=0.0, discount=1.0, observation=observation
+                  ),
+                  policy_state,
+              )
+          )
+
+      step6_thread = threading.Thread(target=run_step6)
+      step6_thread.start()
+      self.assertTrue(entered_blocking_wait.wait(timeout=5.0))
+      rpc2_release.set()
+      step6_thread.join(timeout=5.0)
+      self.assertFalse(step6_thread.is_alive())
+
+      (action, extra), policy_state = step6_results[0]
+      # After RPC #2 completes, _current_action_index == 2 < min_replan_interval
+      # (3), so Step 6 should NOT replan yet; it consumes chunk_2[2] ([6.0]).
+      self.assertEqual(policy.episode_statistics.action_stall_count, 1)
+      np.testing.assert_equal(action, [6.0])
+      np.testing.assert_equal(
+          extra["inference_sent"], np.array(0, dtype=np.uint8)  # pyrefly: ignore[bad-index]
+      )
+      np.testing.assert_equal(
+          extra["actions_left"], np.array(2, dtype=np.int32)  # pyrefly: ignore[bad-index]
+      )
+      self.assertIsNone(policy._future)
+
+      # Step 7 reaches _current_action_index == 3 >= 3 and replans with full
+      # conditioning [[7.0], [8.0]].
+      (action, extra), _ = policy.step(
+          dm_env.transition(reward=0.0, discount=1.0, observation=observation),
+          policy_state,
+      )
+      np.testing.assert_equal(action, [7.0])
+      np.testing.assert_equal(
+          extra["inference_sent"], np.array(1, dtype=np.uint8)  # pyrefly: ignore[bad-index]
+      )
+      self.assertIsNotNone(policy._future)
+      assert policy._future is not None
+      policy._future.result(timeout=5.0)
+      np.testing.assert_allclose(
+          recorded_observations[3][constants.CONDITIONING_ENCODED_OBS_KEY],
+          [[7.0], [8.0]],
+      )
+    finally:
+      rpc2_release.set()
+      policy.close()
 
   def test_default_model_interface_object(self):
     FLAGS.api_key = "mock_test_key"
@@ -1453,6 +1866,93 @@ class GeminiRoboticsPolicyTest(parameterized.TestCase):
 
   @parameterized.named_parameters(
       dict(
+          testcase_name="default_base_url_sync",
+          serve_id="models/gemini-robotics",
+          genai_base_url=None,
+          inference_mode=constants.InferenceMode.SYNCHRONOUS,
+      ),
+      dict(
+          testcase_name="default_base_url_async",
+          serve_id="models/gemini-robotics",
+          genai_base_url=None,
+          inference_mode=constants.InferenceMode.ASYNCHRONOUS,
+      ),
+      dict(
+          testcase_name="custom_base_url_sync",
+          serve_id="models/robotics",
+          genai_base_url="https://localhost:8301",
+          inference_mode=constants.InferenceMode.SYNCHRONOUS,
+      ),
+      dict(
+          testcase_name="custom_base_url_async",
+          serve_id="models/robotics",
+          genai_base_url="https://localhost:8301",
+          inference_mode=constants.InferenceMode.ASYNCHRONOUS,
+      ),
+  )
+  def test_cloud_genai_live_policy(
+      self, serve_id, genai_base_url, inference_mode
+  ):
+    mock_model = mock.create_autospec(
+        remote_model_interface.RemoteModelInterface,
+        instance=True,
+        spec_set=True,
+    )
+    mock_model.query_model.return_value = np.array(
+        [[1.0, 2.0], [3.0, 4.0]], dtype=np.float32
+    )
+    with mock.patch.object(
+        remote_model_interface,
+        "RemoteModelInterface",
+        return_value=mock_model,
+    ) as mock_cls:
+      policy = gemini_robotics_policy.GeminiRoboticsPolicy(
+          serve_id=serve_id,
+          task_instruction_key="test_instruction_key",
+          image_observation_keys=("test_camera_1",),
+          proprioceptive_observation_keys=("test_joint_1",),
+          min_replan_interval=2,
+          inference_mode=inference_mode,
+          robotics_api_connection=(
+              constants.RoboticsApiConnectionType.CLOUD_GENAI_LIVE
+          ),
+          genai_base_url=genai_base_url,
+      )
+      _, call_kwargs = mock_cls.call_args
+      self.assertEqual(call_kwargs["serve_id"], serve_id)
+      self.assertEqual(
+          call_kwargs["robotics_api_connection"],
+          constants.RoboticsApiConnectionType.CLOUD_GENAI_LIVE,
+      )
+      self.assertEqual(call_kwargs.get("genai_base_url"), genai_base_url)
+
+    observation_spec: dict[str, specs.Array] = {
+        "test_camera_1": specs.Array(shape=(10, 10, 3), dtype=np.uint8),
+        "test_joint_1": specs.Array(shape=(1,), dtype=np.float32),
+        "test_instruction_key": specs.StringArray(()),
+    }
+    timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward={},
+        discount={},
+        observation=observation_spec,
+    )
+    policy.step_spec(timestep_spec)
+    state = policy.initial_state()
+    obs = {
+        "test_camera_1": np.zeros((10, 10, 3), dtype=np.uint8),
+        "test_joint_1": np.array([0.0], dtype=np.float32),
+        "test_instruction_key": np.array("pick", dtype=np.dtypes.StringDType()),
+    }
+    (action, _), state = policy.step(dm_env.restart(obs), state)
+    np.testing.assert_array_equal(
+        action, np.array([1.0, 2.0], dtype=np.float32)
+    )
+    policy.close()
+    mock_model.close.assert_called_once()
+
+  @parameterized.named_parameters(
+      dict(
           testcase_name="sync_reset_enabled",
           inference_mode=constants.InferenceMode.SYNCHRONOUS,
           reset_on_instruction_change=True,
@@ -1577,6 +2077,211 @@ class GeminiRoboticsPolicyTest(parameterized.TestCase):
       )
       self.assertEqual(model_interface.query_model.call_count, 1)
       np.testing.assert_equal(action, [3.0])
+
+  def test_genai_base_url_forwarded_and_close(self):
+    mock_model = mock.create_autospec(
+        remote_model_interface.RemoteModelInterface,
+        instance=True,
+        spec_set=True,
+    )
+    with mock.patch.object(
+        remote_model_interface,
+        "RemoteModelInterface",
+        return_value=mock_model,
+    ) as mock_cls:
+      policy = gemini_robotics_policy.GeminiRoboticsPolicy(
+          serve_id="models/robotics",
+          task_instruction_key="test_instruction_key",
+          image_observation_keys=("test_camera_1",),
+          proprioceptive_observation_keys=("test_joint_1",),
+          min_replan_interval=2,
+          inference_mode=constants.InferenceMode.SYNCHRONOUS,
+          robotics_api_connection=(
+              constants.RoboticsApiConnectionType.CLOUD_GENAI
+          ),
+          genai_base_url="https://localhost:8301",
+      )
+      _, call_kwargs = mock_cls.call_args
+      self.assertEqual(
+          call_kwargs.get("genai_base_url"), "https://localhost:8301"
+      )
+
+    policy.close()
+    mock_model.close.assert_called_once()
+
+  def test_verify_endpoint_equivalence_defaults_to_true(self):
+    with mock.patch.object(
+        remote_model_interface, "RemoteModelInterface", autospec=True
+    ) as mock_cls:
+      gemini_robotics_policy.GeminiRoboticsPolicy(
+          serve_id="grpc://localhost:10100,grpc://localhost:10101",
+          task_instruction_key="test_instruction_key",
+          image_observation_keys=("test_camera_1",),
+          proprioceptive_observation_keys=("test_joint_1",),
+          inference_mode=constants.InferenceMode.SYNCHRONOUS,
+          robotics_api_connection=constants.RoboticsApiConnectionType.LOCAL,
+      )
+    _, call_kwargs = mock_cls.call_args
+    self.assertIs(call_kwargs["verify_endpoint_equivalence"], True)
+
+  def test_verify_endpoint_equivalence_false_is_forwarded(self):
+    with mock.patch.object(
+        remote_model_interface, "RemoteModelInterface", autospec=True
+    ) as mock_cls:
+      gemini_robotics_policy.GeminiRoboticsPolicy(
+          serve_id="grpc://localhost:10100,grpc://localhost:10101",
+          task_instruction_key="test_instruction_key",
+          image_observation_keys=("test_camera_1",),
+          proprioceptive_observation_keys=("test_joint_1",),
+          inference_mode=constants.InferenceMode.SYNCHRONOUS,
+          robotics_api_connection=constants.RoboticsApiConnectionType.LOCAL,
+          verify_endpoint_equivalence=False,
+      )
+    _, call_kwargs = mock_cls.call_args
+    self.assertIs(call_kwargs["verify_endpoint_equivalence"], False)
+
+  def _make_warmup_test_policy(
+      self, model_interface, idle_rewarm_threshold_s, inference_mode
+  ):
+    model_interface.query_model.return_value = np.array(
+        [[1.0, 2.0], [2.0, 3.0], [3.0, 4.0]], dtype=np.float32
+    )
+    policy = gemini_robotics_policy.GeminiRoboticsPolicy(
+        serve_id="test_serve_id",
+        task_instruction_key="test_instruction_key",
+        image_observation_keys=("test_camera_1",),
+        proprioceptive_observation_keys=("test_joint_1",),
+        min_replan_interval=3,
+        inference_mode=inference_mode,
+        model_interface=model_interface,
+        idle_rewarm_threshold_s=idle_rewarm_threshold_s,
+    )
+    policy.step_spec(
+        gdmr_types.TimeStepSpec(
+            step_type=gdmr_types.STEP_TYPE_SPEC,
+            reward={},
+            discount={},
+            observation={  # pyrefly: ignore[bad-argument-type]
+                "test_camera_1": specs.Array(shape=(10, 10, 3), dtype=np.uint8),  # pyrefly: ignore[bad-assignment]
+                "test_joint_1": specs.Array(shape=(1,), dtype=np.float32),  # pyrefly: ignore[bad-assignment]
+                "test_instruction_key": specs.StringArray(()),  # pyrefly: ignore[bad-assignment]
+            },
+        )
+    )
+    return policy
+
+  @parameterized.parameters(
+      constants.InferenceMode.SYNCHRONOUS,
+      constants.InferenceMode.ASYNCHRONOUS,
+  )
+  def test_initial_state_rewarms_after_idle(self, inference_mode):
+    model_interface = mock.MagicMock()
+    policy = self._make_warmup_test_policy(
+        model_interface,
+        idle_rewarm_threshold_s=60.0,
+        inference_mode=inference_mode,
+    )
+    # step_spec performs the initial setup query.
+    self.assertEqual(model_interface.query_model.call_count, 1)
+
+    with mock.patch.object(
+        gemini_robotics_policy.time,
+        "monotonic",
+        return_value=time.monotonic() + 3600.0,
+    ):
+      policy.initial_state()
+
+    model_interface.refresh_connection.assert_called_once()
+    self.assertEqual(model_interface.query_model.call_count, 2)
+    self.assertTrue(policy.readiness["last_warmup_ok"])
+    policy.close()
+
+  def test_initial_state_does_not_rewarm_when_recently_used(self):
+    model_interface = mock.MagicMock()
+    policy = self._make_warmup_test_policy(
+        model_interface,
+        idle_rewarm_threshold_s=60.0,
+        inference_mode=constants.InferenceMode.SYNCHRONOUS,
+    )
+
+    policy.initial_state()
+
+    model_interface.refresh_connection.assert_not_called()
+    self.assertEqual(model_interface.query_model.call_count, 1)
+    self.assertIsNone(policy.readiness["last_warmup_ok"])
+
+  def test_initial_state_does_not_rewarm_when_disabled(self):
+    model_interface = mock.MagicMock()
+    policy = self._make_warmup_test_policy(
+        model_interface,
+        idle_rewarm_threshold_s=None,
+        inference_mode=constants.InferenceMode.SYNCHRONOUS,
+    )
+
+    with mock.patch.object(
+        gemini_robotics_policy.time,
+        "monotonic",
+        return_value=time.monotonic() + 3600.0,
+    ):
+      policy.initial_state()
+
+    model_interface.refresh_connection.assert_not_called()
+    self.assertEqual(model_interface.query_model.call_count, 1)
+
+  def test_warmup_failure_is_recorded_and_not_raised(self):
+    model_interface = mock.MagicMock()
+    policy = self._make_warmup_test_policy(
+        model_interface,
+        idle_rewarm_threshold_s=0.0,
+        inference_mode=constants.InferenceMode.SYNCHRONOUS,
+    )
+    model_interface.query_model.side_effect = TimeoutError("timed out")
+
+    policy.initial_state()  # Must not raise.
+
+    readiness = policy.readiness
+    self.assertFalse(readiness["last_warmup_ok"])
+    self.assertIn("timed out", readiness["last_warmup_error"])
+
+  def test_negative_idle_rewarm_threshold_raises(self):
+    with self.assertRaises(ValueError):
+      gemini_robotics_policy.GeminiRoboticsPolicy(
+          serve_id="test_serve_id",
+          task_instruction_key="test_instruction_key",
+          image_observation_keys=("test_camera_1",),
+          proprioceptive_observation_keys=("test_joint_1",),
+          model_interface=mock.MagicMock(),
+          idle_rewarm_threshold_s=-1.0,
+      )
+
+  def test_step_spec_with_compressed_image_object_dtype_spec(self):
+    model_interface = mock.create_autospec(model_interface_lib.ModelInterface)
+    model_interface.query_model.return_value = np.array(
+        [[1.0, 2.0], [2.0, 3.0], [3.0, 4.0]], dtype=np.float32
+    )
+    policy = gemini_robotics_policy.GeminiRoboticsPolicy(
+        serve_id="test_serve_id",
+        task_instruction_key="test_instruction_key",
+        image_observation_keys=("test_camera_1",),
+        proprioceptive_observation_keys=("test_joint_1",),
+        min_replan_interval=1,
+        inference_mode=constants.InferenceMode.SYNCHRONOUS,
+        model_interface=model_interface,
+    )
+    timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward={},
+        discount={},
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "test_camera_1": specs.Array(shape=(600, 960, 3), dtype=object),  # pyrefly: ignore[bad-assignment]
+            "test_joint_1": specs.Array(shape=(1,), dtype=np.float32),  # pyrefly: ignore[bad-assignment]
+            "test_instruction_key": specs.StringArray(()),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+    policy.step_spec(timestep_spec)
+    warmup_obs = model_interface.query_model.call_args.args[0]
+    self.assertEqual(warmup_obs["test_camera_1"].dtype, np.uint8)
+    self.assertEqual(warmup_obs["test_camera_1"].shape, (600, 960, 3))
 
 
 if __name__ == "__main__":

@@ -31,6 +31,8 @@ class CurrentRobotTest(absltest.TestCase):
     mock_connection.orchestrator().currentRobotInfo().execute.return_value = {
         "robotId": "test_robot_id",
         "isOperational": True,
+        "statusId": "online",
+        "accountableGroupId": "operations",
         "operatorId": "test_operator_id",
         "robotJobId": "test_robot_job_id",
         "workUnitId": "test_work_unit_id",
@@ -42,6 +44,7 @@ class CurrentRobotTest(absltest.TestCase):
                 "value": {"stringValue": "test_value"},
             }
         ],
+        "permittedJobTypeCodes": ["collection", "evaluation"],
     }
 
     current_robot_lib = current_robot.OrchestratorCurrentRobotInfo(
@@ -59,9 +62,14 @@ class CurrentRobotTest(absltest.TestCase):
     )
     self.assertEqual(response.operator_id, "test_operator_id")
     self.assertTrue(response.is_operational)
+    self.assertEqual(response.status_id, "online")
+    self.assertEqual(response.accountable_group_id, "operations")
     self.assertLen(response.latest_robot_release_configs, 1)
     self.assertEqual(
         response.latest_robot_release_configs[0].key, "test_key"  # pyrefly: ignore[unsupported-operation]
+    )
+    self.assertEqual(
+        response.permitted_job_type_codes, ["collection", "evaluation"]
     )
 
     mock_connection.orchestrator().currentRobotInfo().execute.return_value = {
@@ -76,6 +84,7 @@ class CurrentRobotTest(absltest.TestCase):
     self.assertTrue(response.success)
     self.assertFalse(response.is_operational)
     self.assertEqual(response.latest_robot_release_configs, [])
+    self.assertEqual(response.permitted_job_type_codes, [])
 
   def test_get_current_robot_info_with_hostname_good(self):
 

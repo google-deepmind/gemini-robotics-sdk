@@ -18,16 +18,19 @@ import collections
 from collections.abc import Iterator
 import datetime
 import enum
+import functools
 import os
 import queue
 import threading
+import time
 import types
 from typing import Any, TypeAlias
+import urllib.parse
 
 from absl import logging
 import grpc
 
-from safari_sdk import auth
+from safari_sdk import config
 from safari_sdk.model import constants
 from safari_sdk.protos import modelserving_pb2
 
@@ -35,15 +38,61 @@ loas2: Any = None
 
 
 class _ModelServingStub:
-  """gRPC stub for ModelServing.CmCustomBidi."""
+  """gRPC stub for ModelServing.CmCustomBidi and CmCustomWizBidi."""
 
   def __init__(self, channel: grpc.Channel):
-    self.CmCustomBidi = channel.stream_stream(  # pylint: disable=invalid-name
-        "/google.robotics.developer.v1.ModelServing/CmCustomBidi",
+    self._channel = channel
+    self.DoPing = channel.unary_unary(  # pylint: disable=invalid-name
+        "/google.robotics.developer.v1.ModelServing/DoPing",
+        request_serializer=modelserving_pb2.DoPingRequest.SerializeToString,
+        response_deserializer=modelserving_pb2.DoPingResponse.FromString,
+    )
+
+  def _stream_rpc(self, method: str) -> grpc.StreamStreamMultiCallable:
+    return self._channel.stream_stream(
+        f"/google.robotics.developer.v1.ModelServing/{method}",
         request_serializer=modelserving_pb2.CmCustomBidiRequest.SerializeToString,
         response_deserializer=modelserving_pb2.CmCustomBidiResponse.FromString,
     )
 
+  @functools.cached_property
+  def CmCustomBidi(self) -> grpc.StreamStreamMultiCallable:  # pylint: disable=invalid-name
+    return self._stream_rpc("CmCustomBidi")
+
+  # `CmCustom` is a SAX-specific RPC naming convention, not a Wiz concept.
+  # `CmCustomWizBidi` keeps the `CmCustom` prefix and reuses
+  # `CmCustomBidiRequest`/`CmCustomBidiResponse` so `BidiSession` can route
+  # to Wiz research servers without changing the client/gateway wire protocol.
+  @functools.cached_property
+  def CmCustomWizBidi(self) -> grpc.StreamStreamMultiCallable:  # pylint: disable=invalid-name
+    return self._stream_rpc("CmCustomWizBidi")
+
+
+_WIZ_MODEL_ID_PREFIXES = ("models/research/", "research/")
+
+
+def _is_wiz_model_id(model_id: str) -> bool:
+  """Returns whether `model_id` targets a Wiz research model server."""
+  return model_id.startswith(_WIZ_MODEL_ID_PREFIXES)
+
+
+def _resolve_cloud_grpc_address() -> str:
+  """Resolves the gRPC target address for CLOUD bidi streaming."""
+  grpc_addr = os.environ.get("ROBOTICS_DEVELOPER_GRPC_ADDRESS")
+  if grpc_addr:
+    return grpc_addr
+  base_url = os.environ.get("GOOGLE_GEMINI_BASE_URL")
+  if base_url:
+    if base_url.startswith("dns:///"):
+      return base_url
+    netloc = urllib.parse.urlparse(base_url).netloc or base_url
+    if ":" not in netloc:
+      netloc = f"{netloc}:443"
+    return f"dns:///{netloc}"
+  return "dns:///roboticsdeveloper.googleapis.com:443"
+
+
+_API_KEY_SAFARI = config.define_api_key_safari_config()
 
 _ResponseType = modelserving_pb2.CmCustomBidiResponse.ResponseType
 _RequestId: TypeAlias = int
@@ -150,31 +199,60 @@ class _ChunkSequencer:
   chunks that were already enqueued remain consumable.
   """
 
-  def __init__(self, request_id: _RequestId):
+  def __init__(self, request_id: _RequestId, send_time_sec: float):
     """Initializes the instance.
 
     Args:
       request_id: The request whose chunks this sequencer orders.
+      send_time_sec: Monotonic timestamp (`time.perf_counter()`) at which the
+        request was sent.
     """
     self.request_id = request_id
+    self.send_time_sec = send_time_sec
     self._reorder = _ChunkReorderBuffer(request_id)
     self._ready: queue.SimpleQueue[Any] = queue.SimpleQueue()
+    self._chunk_arrive_times_sec: dict[_ChunkIndex, float] = {}
 
   # --- Producer side: called only from the session's read loop. ---
 
-  def put(self, response: modelserving_pb2.CmCustomBidiResponse) -> bool:
+  def put(
+      self,
+      response: modelserving_pb2.CmCustomBidiResponse,
+      arrive_time_sec: float,
+  ) -> bool:
     """Buffers `response` and releases every chunk that is now in order.
 
     Args:
       response: The chunk that just arrived.
+      arrive_time_sec: Monotonic timestamp (`time.perf_counter()`) at which the
+        chunk arrived from the stream.
 
     Returns:
       True if the chunk was ignored as a duplicate.
     """
     ignored = self._reorder.put(response)
+    if not ignored:
+      self._chunk_arrive_times_sec[response.chunk_index] = arrive_time_sec
     for ready in self._reorder.drain_ready():
       self._ready.put(ready)
     return ignored
+
+  def get_chunk_arrive_time(self, chunk_index: _ChunkIndex) -> float:
+    """Returns the monotonic timestamp at which `chunk_index` arrived.
+
+    Args:
+      chunk_index: The chunk to look up.
+
+    Raises:
+      RuntimeError: No chunk with that index has arrived for this request.
+    """
+    try:
+      return self._chunk_arrive_times_sec[chunk_index]
+    except KeyError:
+      raise RuntimeError(
+          f"chunk_index={chunk_index} of request_id={self.request_id} has"
+          " not arrived."
+      ) from None
 
   # --- Safe to call from any thread. ---
 
@@ -249,6 +327,11 @@ class _RequestRegistry:
     self._sequencers: collections.OrderedDict[_RequestId, _ChunkSequencer] = (
         collections.OrderedDict()
     )
+    # Bounded history of recently retired sequencers so timing lookups can
+    # still query send_time_sec / chunk_arrive_time_sec after final_chunk.
+    self._completed_sequencers: collections.OrderedDict[
+        _RequestId, _ChunkSequencer
+    ] = collections.OrderedDict()
     self._last_issued_id: _RequestId = 0  # 0 is reserved as "unset".
     self._terminal: Exception | None = None
 
@@ -281,7 +364,8 @@ class _RequestRegistry:
 
     Allocation and registration happen together so that request_ids are
     monotonic by construction and a response can never arrive before the
-    sequencer that must receive it exists.
+    sequencer that must receive it exists. The request's send timestamp is
+    taken here too, immediately before the caller enqueues the frame.
 
     Returns:
       The sequencer that will deliver this request's responses. If the session
@@ -291,7 +375,9 @@ class _RequestRegistry:
     evicted = None
     with self._lock:
       self._last_issued_id += 1
-      sequencer = _ChunkSequencer(self._last_issued_id)
+      sequencer = _ChunkSequencer(
+          self._last_issued_id, send_time_sec=time.perf_counter()
+      )
       if self._terminal is not None:
         sequencer.terminate(self._terminal)
         return sequencer
@@ -325,7 +411,35 @@ class _RequestRegistry:
       request_id: The request to retire.
     """
     with self._lock:
-      self._sequencers.pop(request_id, None)
+      sequencer = self._sequencers.pop(request_id, None)
+      if sequencer is not None:
+        self._completed_sequencers[request_id] = sequencer
+        while len(self._completed_sequencers) > self._max_live_requests:
+          self._completed_sequencers.popitem(last=False)
+
+  def lookup_for_timing(self, request_id: _RequestId) -> _ChunkSequencer:
+    """Returns the live or recently completed sequencer for `request_id`.
+
+    Unlike `lookup()`, a request that already delivered its final chunk still
+    resolves here, so that its timestamps can be read after the fact.
+
+    Args:
+      request_id: The request to resolve.
+
+    Raises:
+      RuntimeError: `request_id` was never sent, or completed so long ago that
+        its sequencer has been dropped from the bounded history.
+    """
+    with self._lock:
+      sequencer = self._sequencers.get(
+          request_id
+      ) or self._completed_sequencers.get(request_id)
+    if sequencer is None:
+      raise RuntimeError(
+          f"request_id={request_id} is unknown: it was never sent, or its"
+          " timing history has already been dropped."
+      )
+    return sequencer
 
   def lookup(self, request_id: _RequestId) -> _ChunkSequencer:
     """Returns the live sequencer for `request_id`.
@@ -355,7 +469,11 @@ class _RequestRegistry:
           " its final chunk, or it was abandoned or evicted."
       )
 
-  def put(self, response: modelserving_pb2.CmCustomBidiResponse) -> None:
+  def put(
+      self,
+      response: modelserving_pb2.CmCustomBidiResponse,
+      arrive_time_sec: float,
+  ) -> None:
     """Routes `response` to its request's sequencer.
 
     ERROR responses are handled out of band: they poison their request rather
@@ -366,6 +484,8 @@ class _RequestRegistry:
 
     Args:
       response: The response that just arrived on the stream.
+      arrive_time_sec: Monotonic timestamp (`time.perf_counter()`) at which the
+        response arrived on the stream.
     """
     request_id = response.request_id
 
@@ -392,7 +512,7 @@ class _RequestRegistry:
     # the reorder buffer, so it needs no synchronization of its own.
     if response.response_type == _ResponseType.ERROR:
       sequencer.terminate(_error_from(response))
-    elif sequencer.put(response):
+    elif sequencer.put(response, arrive_time_sec=arrive_time_sec):
       self._dropped_duplicate_chunks += 1
       logging.warning(
           "Ignoring duplicate chunk_index=%d for request_id=%d.",
@@ -497,6 +617,11 @@ class BidiSession:
       max_live_requests: int = _DEFAULT_MAX_LIVE_REQUESTS,
   ):
     self._stub = _ModelServingStub(channel)
+    self._stream_rpc = (
+        self._stub.CmCustomWizBidi
+        if _is_wiz_model_id(model_id)
+        else self._stub.CmCustomBidi
+    )
     self._model_id = model_id
     self._method_name = method_name
     self._api_key = api_key
@@ -517,9 +642,6 @@ class BidiSession:
     # names always come into existence together.
     self._registry = _RequestRegistry(max_live_requests=max_live_requests)
 
-    self._last_backend_request_time: datetime.datetime | None = None
-    self._last_backend_response_time: datetime.datetime | None = None
-
   @property
   def state(self) -> SessionState:
     return self._state
@@ -531,14 +653,6 @@ class BidiSession:
   @property
   def is_closed(self) -> bool:
     return self._state == SessionState.CLOSED
-
-  @property
-  def last_backend_request_time(self) -> datetime.datetime | None:
-    return self._last_backend_request_time
-
-  @property
-  def last_backend_response_time(self) -> datetime.datetime | None:
-    return self._last_backend_response_time
 
   @property
   def use_msgpack(self) -> bool:
@@ -571,8 +685,8 @@ class BidiSession:
       connection_type: The connection type (CLOUD or LOCAL).
       model_id: The model serving ID.
       method_name: The method name on the server.
-      api_key: API key for CLOUD connection. If None, fetched via
-        auth.get_api_key().
+      api_key: API key for CLOUD connection. If None, looked up with
+        `config.define_api_key_safari_config()`.
       timeout: Default seconds to wait for a single response chunk, used by
         `get_response()` when its caller does not pass one. Not a bound on the
         session lifetime or on a whole request.
@@ -586,10 +700,7 @@ class BidiSession:
     """
     match connection_type:
       case constants.RoboticsApiConnectionType.CLOUD:
-        service_address = os.environ.get(
-            "ROBOTICS_DEVELOPER_GRPC_ADDRESS",
-            "dns:///roboticsdeveloper.googleapis.com:443",
-        )
+        service_address = _resolve_cloud_grpc_address()
         if (
             "localhost" in service_address or "127.0.0.1" in service_address
         ) and loas2 is not None:
@@ -602,7 +713,7 @@ class BidiSession:
               channel_creds,
               options=[("grpc.service_config_disable_resolution", 1)],
           )
-        resolved_api_key = api_key or auth.get_api_key()
+        resolved_api_key = api_key or _API_KEY_SAFARI.get_optional_value()
       case _:
         raise ValueError(
             "Bidi streaming is not supported for connection type:"
@@ -631,10 +742,11 @@ class BidiSession:
     """Background loop consuming responses from the server."""
     try:
       for resp in self._stream:
+        arrive_time_sec = time.perf_counter()
         if self._state == SessionState.CLOSED:
           break
         if resp.response_type == _ResponseType.ACTION_CHUNK:
-          self._registry.put(resp)
+          self._registry.put(resp, arrive_time_sec=arrive_time_sec)
         elif resp.response_type == _ResponseType.SETUP_ACK:
           self._setup_ack_received = True
           self._setup_ack_event.set()
@@ -642,7 +754,7 @@ class BidiSession:
           if resp.request_id:
             # Request-scoped failure: deliver it to the caller waiting on this
             # request_id instead of tearing down the whole session.
-            self._registry.put(resp)
+            self._registry.put(resp, arrive_time_sec=arrive_time_sec)
           else:
             # Stream-scoped failure: no caller owns it, so fail the session.
             err_msg = (
@@ -704,7 +816,7 @@ class BidiSession:
     self._send_queue.put(setup_req)
 
     try:
-      self._stream = self._stub.CmCustomBidi(
+      self._stream = self._stream_rpc(
           self._request_iterator(),
           metadata=metadata,
       )
@@ -729,6 +841,30 @@ class BidiSession:
 
     self._state = SessionState.ACTIVE
     return self
+
+  def ping(self) -> datetime.timedelta:
+    """Measures and caches the baseline round-trip ping time to the server.
+
+    Called once per session initialization in `reset()` to record a baseline
+    network RTT (`server_ping_ms`) without adding extra RPC overhead during the
+    control loop. Comparing `server_ping_ms` against `wire_transit_ms` helps
+    isolate base network latency from large observation payload transfer time.
+
+    Returns:
+      The cached round-trip ping latency in milliseconds, or `None` if no
+      session is active or the ping RPC fails.
+
+    Raises:
+      grpc.RpcError: The ping RPC failed.
+    """
+    metadata = [("x-goog-api-key", self._api_key)] if self._api_key else None
+    t0 = time.perf_counter()
+    self._stub.DoPing(
+        modelserving_pb2.DoPingRequest(),
+        metadata=metadata,
+        timeout=self._timeout,
+    )
+    return datetime.timedelta(seconds=time.perf_counter() - t0)
 
   def send_observation(self, observation_payload: bytes) -> int:
     """Sends an observation payload frame to the server.
@@ -760,6 +896,33 @@ class BidiSession:
     self._send_queue.put(req)
     return sequencer.request_id
 
+  def get_request_send_time(self, request_id: int) -> float:
+    """Returns the `time.perf_counter()` timestamp at which `request_id` was sent.
+
+    Args:
+      request_id: The correlation ID returned by `send_observation()`.
+
+    Raises:
+      RuntimeError: `request_id` was never sent, or completed so long ago that
+        its timing history has been dropped.
+    """
+    return self._registry.lookup_for_timing(request_id).send_time_sec
+
+  def get_chunk_arrive_time(self, request_id: int, chunk_index: int) -> float:
+    """Returns the `time.perf_counter()` timestamp at which a chunk arrived.
+
+    Args:
+      request_id: The correlation ID returned by `send_observation()`.
+      chunk_index: The `chunk_index` of the response chunk.
+
+    Raises:
+      RuntimeError: `request_id` is unknown, or no chunk with that index has
+        arrived for it.
+    """
+    return self._registry.lookup_for_timing(request_id).get_chunk_arrive_time(
+        chunk_index
+    )
+
   def get_response(
       self, request_id: int, timeout: float | None = None
   ) -> modelserving_pb2.CmCustomBidiResponse:
@@ -789,17 +952,6 @@ class BidiSession:
     response = sequencer.next_chunk(timeout=effective_timeout)
     if response.final_chunk:
       self._registry.close(request_id)
-
-    self._last_backend_request_time = (
-        response.backend_request_time.ToDatetime(tzinfo=datetime.timezone.utc)
-        if response.HasField("backend_request_time")
-        else None
-    )
-    self._last_backend_response_time = (
-        response.backend_response_time.ToDatetime(tzinfo=datetime.timezone.utc)
-        if response.HasField("backend_response_time")
-        else None
-    )
     return response
 
   def close(self) -> None:

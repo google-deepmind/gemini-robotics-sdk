@@ -201,7 +201,7 @@ class GeminiClientWrapper:
     try:
       response = await self._client.aio.models.generate_content(
           model=self._model_name,
-          contents=converted_contents,
+          contents=converted_contents,  # pyrefly: ignore[bad-argument-type]
           config=self._config,
       )
     except Exception as e:

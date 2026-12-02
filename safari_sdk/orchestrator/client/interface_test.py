@@ -41,6 +41,7 @@ class InterfaceTest(absltest.TestCase):
                   ),
               )
           ],
+          permitted_job_type_codes=["collection", "evaluation"],
       ),
   )
   def test_connect_robot_id_good(self, *_):
@@ -52,7 +53,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -60,6 +61,9 @@ class InterfaceTest(absltest.TestCase):
       self.assertLen(response.latest_robot_release_configs, 1)
       self.assertEqual(
           response.latest_robot_release_configs[0].key, "test_key"  # pyrefly: ignore[unsupported-operation]
+      )
+      self.assertEqual(
+          response.permitted_job_type_codes, ["collection", "evaluation"]
       )
 
   def test_create_kv_msg_string(self):
@@ -146,7 +150,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -164,7 +168,9 @@ class InterfaceTest(absltest.TestCase):
     self.assertFalse(response.success)
     self.assertEqual(
         response.error_message,
-        "Auth: No API key provided by flag, env var, or file.",
+        "No value found. Set the --api_key_safari or --api_key flag, or the"
+        " $API_KEY_SAFARI environment variable, or a API_KEY_SAFARI or API_KEY"
+        " file in a Safari SDK config directory.",
     )
 
   @mock.patch(
@@ -183,7 +189,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertFalse(response.success)
@@ -207,7 +213,7 @@ class InterfaceTest(absltest.TestCase):
         observer_mode=True,
     )
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._current_robot_lib = mock.MagicMock(
         spec=interface.current_robot.OrchestratorCurrentRobotInfo
@@ -270,7 +276,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertFalse(response.success)
@@ -299,7 +305,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -307,7 +313,7 @@ class InterfaceTest(absltest.TestCase):
     response = interface_lib.get_current_connection()
     self.assertTrue(response.success)
     self.assertIsInstance(
-        response.server_connection, interface.auth.discovery.Resource
+        response.server_connection, interface.service.discovery.Resource
     )
     self.assertEqual(response.robot_id, "test_robot_id")
 
@@ -343,7 +349,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -372,7 +378,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._current_robot_lib = None
 
@@ -404,7 +410,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -437,7 +443,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._current_robot_lib = None
 
@@ -466,7 +472,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -518,7 +524,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._current_robot_lib = None
 
@@ -539,12 +545,19 @@ class InterfaceTest(absltest.TestCase):
       return_value=interface.current_robot._RESPONSE(success=True),
   )
   def test_add_operator_event(self, *_):
-    # Mock auth.get_service
-    mock_auth_get_service = self.enter_context(
-        mock.patch.object(interface.auth, "get_service", autospec=True)
+    # Mock service.get_service
+    self.enter_context(
+        mock.patch.object(
+            interface._API_KEY_SAFARI,
+            "get_required_value",
+            return_value="test_key",
+        )
+    )
+    mock_get_service = self.enter_context(
+        mock.patch.object(interface.service, "get_service", autospec=True)
     )
     mock_connection = mock.MagicMock()
-    mock_auth_get_service.return_value = mock_connection
+    mock_get_service.return_value = mock_connection
 
     # Mock operator_event.OrchestratorOperatorEvent
     mock_operator_event_class = self.enter_context(
@@ -610,12 +623,19 @@ class InterfaceTest(absltest.TestCase):
       return_value=interface.current_robot._RESPONSE(success=True),
   )
   def test_add_robot_event(self, *_):
-    # Mock auth.get_service
-    mock_auth_get_service = self.enter_context(
-        mock.patch.object(interface.auth, "get_service", autospec=True)
+    # Mock service.get_service
+    self.enter_context(
+        mock.patch.object(
+            interface._API_KEY_SAFARI,
+            "get_required_value",
+            return_value="test_key",
+        )
+    )
+    mock_get_service = self.enter_context(
+        mock.patch.object(interface.service, "get_service", autospec=True)
     )
     mock_connection = mock.MagicMock()
-    mock_auth_get_service.return_value = mock_connection
+    mock_get_service.return_value = mock_connection
 
     # Mock robot_event.OrchestratorRobotEvent
     mock_robot_event_class = self.enter_context(
@@ -681,6 +701,7 @@ class InterfaceTest(absltest.TestCase):
           robot_id="test_robot_id",
           robot_job_id="test_robot_job_id",
           launch_command="test_launch_command",
+          robot_job_priority="test_priority",
       ),
   )
   @mock.patch(
@@ -690,6 +711,7 @@ class InterfaceTest(absltest.TestCase):
           robot_id="test_robot_id",
           robot_job_id="test_robot_job_id",
           launch_command="test_launch_command",
+          robot_job_priority="test_priority",
           work_unit_id="test_work_unit_id",
           work_unit=interface.robot_job_work_unit.work_unit.WorkUnit(
               robotJobId="test_robot_job_id",
@@ -706,7 +728,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -716,6 +738,11 @@ class InterfaceTest(absltest.TestCase):
     self.assertEqual(response.robot_id, "test_robot_id")
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
     self.assertEqual(response.launch_command, "test_launch_command")
+    self.assertEqual(response.robot_job_priority, "test_priority")
+    assert interface_lib._robot_job_work_unit_lib is not None
+    self.assertEqual(
+        interface_lib._robot_job_work_unit_lib._priority, "test_priority"
+    )
     self.assertEqual(response.work_unit_id, "test_work_unit_id")
     self.assertIsInstance(
         response.work_unit, interface.robot_job_work_unit.work_unit.WorkUnit
@@ -742,7 +769,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_lib = None
     interface_lib._robot_job_work_unit_lib = mock.MagicMock(
@@ -756,7 +783,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_lib = mock.MagicMock(
         spec=interface.robot_job.OrchestratorRobotJob
@@ -788,7 +815,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -818,7 +845,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -839,6 +866,7 @@ class InterfaceTest(absltest.TestCase):
           robot_id="test_robot_id",
           robot_job_id="test_robot_job_id",
           launch_command="test_launch_command",
+          robot_job_priority="test_priority",
       ),
   )
   @mock.patch(
@@ -848,6 +876,7 @@ class InterfaceTest(absltest.TestCase):
           robot_id="test_robot_id",
           robot_job_id="test_robot_job_id",
           launch_command="test_launch_command",
+          robot_job_priority="test_priority",
           work_unit_id="test_work_unit_id",
           work_unit=interface.robot_job_work_unit.work_unit.WorkUnit(
               robotJobId="test_robot_job_id",
@@ -864,7 +893,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -874,6 +903,7 @@ class InterfaceTest(absltest.TestCase):
     self.assertEqual(response.robot_id, "test_robot_id")
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
     self.assertEqual(response.launch_command, "test_launch_command")
+    self.assertEqual(response.robot_job_priority, "test_priority")
     self.assertEqual(response.work_unit_id, "test_work_unit_id")
     self.assertIsInstance(
         response.work_unit, interface.robot_job_work_unit.work_unit.WorkUnit
@@ -900,7 +930,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_lib = None
     interface_lib._robot_job_work_unit_lib = mock.MagicMock(
@@ -914,7 +944,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_lib = mock.MagicMock(
         spec=interface.robot_job.OrchestratorRobotJob
@@ -994,7 +1024,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -1048,7 +1078,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -1077,7 +1107,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_work_unit_lib = None
 
@@ -1116,7 +1146,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -1158,7 +1188,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -1226,7 +1256,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -1302,7 +1332,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -1361,7 +1391,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -1395,7 +1425,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_work_unit_lib = None
 
@@ -1434,7 +1464,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -1478,7 +1508,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -1548,7 +1578,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -2339,6 +2369,7 @@ class InterfaceTest(absltest.TestCase):
           success=True,
           robot_id="test_robot_id",
           robot_job_id="test_robot_job_id",
+          robot_job_priority="test_priority",
           work_unit_id="test_work_unit_id",
           work_unit=interface.robot_job_work_unit.work_unit.WorkUnit(
               robotJobId="test_robot_job_id",
@@ -2355,7 +2386,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -2364,6 +2395,7 @@ class InterfaceTest(absltest.TestCase):
     self.assertTrue(response.success)
     self.assertEqual(response.robot_id, "test_robot_id")
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
+    self.assertEqual(response.robot_job_priority, "test_priority")
     self.assertEqual(response.work_unit_id, "test_work_unit_id")
     self.assertIsInstance(
         response.work_unit, interface.robot_job_work_unit.work_unit.WorkUnit
@@ -2392,7 +2424,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_lib = None
     interface_lib._robot_job_work_unit_lib = mock.MagicMock(
@@ -2406,7 +2438,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_lib = mock.MagicMock(
         spec=interface.robot_job.OrchestratorRobotJob
@@ -2437,6 +2469,7 @@ class InterfaceTest(absltest.TestCase):
           success=True,
           robot_id="test_robot_id",
           robot_job_id="test_robot_job_id",
+          robot_job_priority="test_priority",
           work_unit_id="test_work_unit_id",
           work_unit=interface.robot_job_work_unit.work_unit.WorkUnit(
               robotJobId="test_robot_job_id",
@@ -2453,7 +2486,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -2462,6 +2495,7 @@ class InterfaceTest(absltest.TestCase):
     self.assertTrue(response.success)
     self.assertEqual(response.robot_id, "test_robot_id")
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
+    self.assertEqual(response.robot_job_priority, "test_priority")
     self.assertEqual(response.work_unit_id, "test_work_unit_id")
     self.assertIsInstance(
         response.work_unit, interface.robot_job_work_unit.work_unit.WorkUnit
@@ -2488,7 +2522,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_lib = None
     interface_lib._robot_job_work_unit_lib = mock.MagicMock(
@@ -2502,7 +2536,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_lib = mock.MagicMock(
         spec=interface.robot_job.OrchestratorRobotJob
@@ -2533,6 +2567,7 @@ class InterfaceTest(absltest.TestCase):
           success=True,
           robot_id="test_robot_id",
           robot_job_id="test_robot_job_id",
+          robot_job_priority="test_priority",
           work_unit_id="test_work_unit_id",
           work_unit=interface.robot_job_work_unit.work_unit.WorkUnit(
               robotJobId="test_robot_job_id",
@@ -2549,7 +2584,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -2558,6 +2593,7 @@ class InterfaceTest(absltest.TestCase):
     self.assertTrue(response.success)
     self.assertEqual(response.robot_id, "test_robot_id")
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
+    self.assertEqual(response.robot_job_priority, "test_priority")
     self.assertEqual(response.work_unit_id, "test_work_unit_id")
     self.assertIsInstance(
         response.work_unit, interface.robot_job_work_unit.work_unit.WorkUnit
@@ -2584,7 +2620,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_lib = None
     interface_lib._robot_job_work_unit_lib = mock.MagicMock(
@@ -2598,7 +2634,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_lib = mock.MagicMock(
         spec=interface.robot_job.OrchestratorRobotJob
@@ -2641,6 +2677,7 @@ class InterfaceTest(absltest.TestCase):
           success=True,
           robot_id="test_robot_id",
           robot_job_id="test_robot_job_id",
+          robot_job_priority="test_priority",
           work_unit_id="test_work_unit_id",
           work_unit=interface.robot_job_work_unit.work_unit.WorkUnit(
               robotJobId="test_robot_job_id",
@@ -2657,7 +2694,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -2671,6 +2708,7 @@ class InterfaceTest(absltest.TestCase):
     self.assertTrue(response.success)
     self.assertEqual(response.robot_id, "test_robot_id")
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
+    self.assertEqual(response.robot_job_priority, "test_priority")
     self.assertEqual(response.work_unit_id, "test_work_unit_id")
     self.assertIsInstance(
         response.work_unit, interface.robot_job_work_unit.work_unit.WorkUnit
@@ -2702,7 +2740,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_lib = None
     interface_lib._robot_job_work_unit_lib = mock.MagicMock(
@@ -2721,7 +2759,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_lib = mock.MagicMock(
         spec=interface.robot_job.OrchestratorRobotJob
@@ -2751,6 +2789,7 @@ class InterfaceTest(absltest.TestCase):
           success=True,
           robot_id="test_robot_id",
           robot_job_id="test_robot_job_id",
+          robot_job_priority="test_priority",
           work_unit_id="test_work_unit_id",
           work_unit=interface.robot_job_work_unit.work_unit.WorkUnit(
               robotJobId="test_robot_job_id",
@@ -2767,7 +2806,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -2802,6 +2841,7 @@ class InterfaceTest(absltest.TestCase):
     self.assertTrue(response.success)
     self.assertEqual(response.robot_id, "test_robot_id")
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
+    self.assertEqual(response.robot_job_priority, "test_priority")
     self.assertEqual(response.work_unit_id, "test_work_unit_id")
     self.assertIsInstance(
         response.work_unit, interface.robot_job_work_unit.work_unit.WorkUnit
@@ -2837,7 +2877,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_lib = None
     interface_lib._robot_job_work_unit_lib = mock.MagicMock(
@@ -2860,7 +2900,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_lib = mock.MagicMock(
         spec=interface.robot_job.OrchestratorRobotJob
@@ -2912,7 +2952,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -2950,7 +2990,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._artifact_lib = None
 
@@ -2979,7 +3019,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -3008,7 +3048,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._rui_workcell_state_lib = None
 
@@ -3037,7 +3077,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -3070,7 +3110,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._rui_workcell_state_lib = None
 
@@ -3109,7 +3149,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -3131,7 +3171,7 @@ class InterfaceTest(absltest.TestCase):
         observer_mode=False,
     )
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_work_unit_lib = mock.MagicMock(
         spec=interface.robot_job_work_unit.OrchestratorRobotJobWorkUnit
@@ -3162,7 +3202,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._robot_job_work_unit_lib = None
 
@@ -3185,7 +3225,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -3216,7 +3256,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -3243,7 +3283,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._artifact_lib = None
 
@@ -3281,7 +3321,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -3318,7 +3358,7 @@ class InterfaceTest(absltest.TestCase):
 
     with mock.patch("googleapiclient.discovery.build") as mock_build:
       mock_build.return_value = mock.Mock(
-          spec=interface.auth.discovery.Resource
+          spec=interface.service.discovery.Resource
       )
       response = interface_lib.connect()
       self.assertTrue(response.success)
@@ -3363,7 +3403,7 @@ class InterfaceTest(absltest.TestCase):
     )
 
     interface_lib._connection = mock.Mock(
-        spec=interface.auth.discovery.Resource
+        spec=interface.service.discovery.Resource
     )
     interface_lib._artifact_lib = None
 

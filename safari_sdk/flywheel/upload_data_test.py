@@ -172,7 +172,7 @@ class UploadDataDirectoryTest(parameterized.TestCase):
 
   @mock.patch.object(upload_data, '_check_session_size')
   @mock.patch.object(upload_data, '_upload_file')
-  @mock.patch.object(upload_data.auth, 'get_api_key')
+  @mock.patch.object(upload_data._API_KEY_SAFARI, 'get_optional_value')
   def test_upload_data_directory_success_and_rename(
       self,
       mock_get_api_key,
@@ -257,7 +257,7 @@ class UploadDataDirectoryTest(parameterized.TestCase):
         os.path.exists(os.path.join(upload_sub_dir.full_path, 'data3.mcap'))
     )
 
-  @mock.patch.object(upload_data.auth, 'get_api_key')
+  @mock.patch.object(upload_data._API_KEY_SAFARI, 'get_optional_value')
   def test_upload_data_directory_no_api_key_raises_error(
       self, mock_get_api_key
   ):
@@ -269,7 +269,7 @@ class UploadDataDirectoryTest(parameterized.TestCase):
           robot_id='test_agent_001',
       )
 
-  @mock.patch.object(upload_data.auth, 'get_api_key')
+  @mock.patch.object(upload_data._API_KEY_SAFARI, 'get_optional_value')
   def test_upload_data_directory_already_uploaded_prints_message(
       self, mock_get_api_key
   ):
@@ -293,7 +293,7 @@ class UploadDataDirectoryTest(parameterized.TestCase):
       self.assertIn('No new .mcap files found', printed_msg)
       self.assertIn('2 file(s) were already uploaded', printed_msg)
 
-  @mock.patch.object(upload_data.auth, 'get_api_key')
+  @mock.patch.object(upload_data._API_KEY_SAFARI, 'get_optional_value')
   def test_upload_data_directory_empty_prints_message(self, mock_get_api_key):
     mock_get_api_key.return_value = 'test_api_key_123'
     upload_data_dir = self.create_tempdir()
@@ -309,7 +309,7 @@ class UploadDataDirectoryTest(parameterized.TestCase):
       )
 
   @mock.patch.object(upload_data, '_upload_file')
-  @mock.patch.object(upload_data.auth, 'get_api_key')
+  @mock.patch.object(upload_data._API_KEY_SAFARI, 'get_optional_value')
   def test_upload_data_directory_mixed_success_failure(
       self, mock_get_api_key, mock_upload_file
   ):
@@ -353,7 +353,7 @@ class UploadDataDirectoryTest(parameterized.TestCase):
 
   @mock.patch.object(upload_data, '_check_session_size')
   @mock.patch.object(upload_data, '_upload_file')
-  @mock.patch.object(upload_data.auth, 'get_api_key')
+  @mock.patch.object(upload_data._API_KEY_SAFARI, 'get_optional_value')
   def test_upload_data_directory_validation_error_continues_remaining_files(
       self, mock_get_api_key, mock_upload_file, mock_check_session_size
   ):
@@ -411,7 +411,7 @@ class UploadSingleFilePublicTest(parameterized.TestCase):
 
   @mock.patch.object(upload_data, '_check_session_size')
   @mock.patch.object(upload_data, '_upload_file')
-  @mock.patch.object(upload_data.auth, 'get_api_key')
+  @mock.patch.object(upload_data._API_KEY_SAFARI, 'get_optional_value')
   def test_upload_single_file_success(
       self,
       mock_get_api_key,
@@ -448,7 +448,7 @@ class UploadSingleFilePublicTest(parameterized.TestCase):
         timeout=(30, 300),
     )
 
-  @mock.patch.object(upload_data.auth, 'get_api_key')
+  @mock.patch.object(upload_data._API_KEY_SAFARI, 'get_optional_value')
   def test_upload_single_file_no_api_key(self, mock_get_api_key):
     mock_get_api_key.return_value = None
     with self.assertRaisesRegex(ValueError, 'No API key found.'):
@@ -458,7 +458,7 @@ class UploadSingleFilePublicTest(parameterized.TestCase):
           robot_id='test_agent_001',
       )
 
-  @mock.patch.object(upload_data.auth, 'get_api_key')
+  @mock.patch.object(upload_data._API_KEY_SAFARI, 'get_optional_value')
   def test_upload_single_file_not_mcap(self, mock_get_api_key):
     mock_get_api_key.return_value = 'test_api_key_123'
     with self.assertRaisesRegex(ValueError, 'File must be an MCAP file.'):
@@ -468,7 +468,7 @@ class UploadSingleFilePublicTest(parameterized.TestCase):
           robot_id='test_agent_001',
       )
 
-  @mock.patch.object(upload_data.auth, 'get_api_key')
+  @mock.patch.object(upload_data._API_KEY_SAFARI, 'get_optional_value')
   def test_upload_single_file_not_found(self, mock_get_api_key):
     mock_get_api_key.return_value = 'test_api_key_123'
     with self.assertRaises(FileNotFoundError):
@@ -480,7 +480,7 @@ class UploadSingleFilePublicTest(parameterized.TestCase):
 
   @mock.patch.object(upload_data, '_check_session_size')
   @mock.patch.object(upload_data, '_upload_file')
-  @mock.patch.object(upload_data.auth, 'get_api_key')
+  @mock.patch.object(upload_data._API_KEY_SAFARI, 'get_optional_value')
   def test_upload_single_file_api_failure(
       self,
       mock_get_api_key,

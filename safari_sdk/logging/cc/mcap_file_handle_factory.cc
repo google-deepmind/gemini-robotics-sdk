@@ -26,11 +26,9 @@ namespace safari::logging {
 
 absl::StatusOr<std::unique_ptr<BaseMcapFileHandle>>
 McapFileHandleFactory::Create(const std::string& filename_prefix,
-                              int64_t shard_index,
-                              int64_t first_publish_time_ns,
+                              int64_t start_nsec,
                               const McapFileConfig* config) {
-  return McapFileHandle::Create(filename_prefix, shard_index,
-                                first_publish_time_ns, config);
+  return McapFileHandle::Create(filename_prefix, start_nsec, config);
 }
 
 }  // namespace safari::logging

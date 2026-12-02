@@ -71,3 +71,7 @@ message CmCustomBidiResponse {
   int32 chunk_index = 7;
   bool final_chunk = 8;
 }
+
+message DoPingRequest {}
+
+message DoPingResponse {}

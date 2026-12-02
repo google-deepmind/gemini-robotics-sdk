@@ -38,7 +38,8 @@ from absl.flags import argparse_flags
 import googleapiclient.errors
 
 from safari_sdk import _version
-from safari_sdk import auth
+from safari_sdk import config
+from safari_sdk import service
 from safari_sdk.flywheel import upload_data
 
 
@@ -54,6 +55,8 @@ _COMMANDS_LIST = [
     "status",
     "version",
 ]
+
+_API_KEY_SAFARI = config.define_api_key_safari_config()
 
 _UPLOAD_DATA_ROBOT_ID_REGEX = re.compile(r"[a-zA-Z][\w-]{0,62}")
 # The constraints for artifact IDs come from the backend proto definition.
@@ -301,10 +304,11 @@ _EMBODIMENT = flags.DEFINE_enum(
 )
 flags.register_validator(
     "embodiment",
-    lambda value: value is None or value in flags.FLAGS["embodiment"].parser.enum_values,  # pytype: disable=attribute-error
+    lambda value: value is None or value in flags.FLAGS["embodiment"].parser.enum_values,  # pyrefly: ignore[missing-attribute]
     message=(
+        # pyrefly: ignore[missing-attribute]
         "--embodiment must be one of: "
-        f"{', '.join(flags.FLAGS['embodiment'].parser.enum_values)}"  # pytype: disable=attribute-error
+        f"{', '.join(flags.FLAGS['embodiment'].parser.enum_values)}"
     ),
 )
 
@@ -533,7 +537,7 @@ Commands:
   version: Show the version of the SDK.
 
 Note: The API key can be specified with the --api_key flag or in a file named
-"api_key.json" in one of the paths specified in the auth module."""
+"api_key.json" in one of the paths specified in the config module."""
 
 
 def _strip_whitespace_from_flags() -> None:
@@ -644,7 +648,9 @@ class FlywheelCli:
   """The training CLI."""
 
   def __init__(self):
-    self._service = auth.get_service(timeout=_DEFAULT_TIMEOUT)
+    self._service = service.get_service(
+        _API_KEY_SAFARI.get_required_value(), timeout=_DEFAULT_TIMEOUT
+    )
     self._base_request_body = {}
 
   def _has_error(self, response: Any) -> bool:
@@ -1344,7 +1350,7 @@ class FlywheelCli:
 
   def parse_flag(self, command: str) -> None:
     """Parses command flags."""
-    if not auth.get_api_key():
+    if not _API_KEY_SAFARI.get_optional_value():
       raise ValueError("API key is required.")
 
     _strip_whitespace_from_flags()
@@ -1406,7 +1412,7 @@ class FlywheelCli:
             raise ValueError(
                 "--embodiment is required for the gemini_robotics_on_device_v2"
                 " recipe. Must be one of: "
-                + ", ".join(flags.FLAGS["embodiment"].parser.enum_values)  # pytype: disable=attribute-error
+                + ", ".join(flags.FLAGS["embodiment"].parser.enum_values)  # pyrefly: ignore[missing-attribute]
             )
         elif _EMBODIMENT.value is not None:
           raise ValueError(

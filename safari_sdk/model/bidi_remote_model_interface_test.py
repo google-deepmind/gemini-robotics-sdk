@@ -23,6 +23,7 @@ from unittest import mock
 from absl.testing import absltest
 from absl.testing import parameterized
 from dm_env import specs
+import grpc
 import numpy as np
 
 from safari_sdk.model import additional_observations_provider
@@ -31,6 +32,91 @@ from safari_sdk.model import bidi_session
 from safari_sdk.model import constants
 from safari_sdk.model import remote_model_interface
 from safari_sdk.protos import modelserving_pb2
+
+_UTC = datetime.timezone.utc
+
+
+def _make_bidi_model(**overrides):
+  kwargs = dict(
+      serve_id="test_serve_id",
+      robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
+      task_instruction_key="test_instruction_key",
+      proprioceptive_observation_keys=("test_joint_1",),
+      image_observation_keys=("test_camera_1",),
+      image_compression_jpeg_quality=75,
+      request_timeout=30.0,
+  )
+  kwargs.update(overrides)
+  return bidi_remote_model_interface.BidiRemoteModelInterface(**kwargs)
+
+
+def _make_obs(image_size: int = 10):
+  return {
+      "test_camera_1": np.zeros((image_size, image_size, 3), dtype=np.uint8),
+      "test_joint_1": np.array([0.0]),
+      "test_instruction_key": np.array("task", dtype=np.object_),
+  }
+
+
+def _make_session(
+    *,
+    ping: datetime.timedelta = datetime.timedelta(milliseconds=15.5),
+) -> mock.Mock:
+  """Returns an autospecced `BidiSession` with typed timing defaults.
+
+  Args:
+    ping: What `ping()` returns.
+  """
+  session = mock.create_autospec(
+      bidi_session.BidiSession, instance=True, spec_set=True
+  )
+  session.use_msgpack = False
+  session.ping.return_value = ping
+  session.send_observation.return_value = 1
+  session.get_request_send_time.return_value = 0.0
+  session.get_chunk_arrive_time.return_value = 0.0
+  return session
+
+
+def _make_response(
+    action_chunk,
+    *,
+    chunk_index: int = 0,
+    final_chunk: bool = True,
+    backend_request_time: datetime.datetime | None = None,
+    backend_response_time: datetime.datetime | None = None,
+) -> modelserving_pb2.CmCustomBidiResponse:
+  """Returns an ACTION_CHUNK response carrying `action_chunk` as JSON."""
+  response = modelserving_pb2.CmCustomBidiResponse(
+      response_type=modelserving_pb2.CmCustomBidiResponse.ACTION_CHUNK,
+      output_bytes=json.dumps({"action_chunk": action_chunk}).encode("utf-8"),
+      request_id=1,
+      chunk_index=chunk_index,
+      final_chunk=final_chunk,
+  )
+  if backend_request_time is not None:
+    response.backend_request_time.FromDatetime(backend_request_time)
+  if backend_response_time is not None:
+    response.backend_response_time.FromDatetime(backend_response_time)
+  return response
+
+
+def _install_session(bidi_model, *sessions: mock.Mock) -> mock.Mock:
+  """Makes `bidi_model` open `sessions` in turn; returns the patched opener."""
+  bidi_model._open_bidi_session = mock.create_autospec(
+      bidi_model._open_bidi_session, side_effect=list(sessions)
+  )
+  return bidi_model._open_bidi_session
+
+
+def _rounded(
+    latency_ms: dict[str, float | None], ndigits: int = 3
+) -> dict[str, float | None]:
+  """Rounds the measured values of `latency_ms` so they compare exactly."""
+  return {
+      key: None if value is None else round(value, ndigits)
+      for key, value in latency_ms.items()
+  }
 
 
 class RequestTimeoutTest(parameterized.TestCase):
@@ -41,15 +127,7 @@ class RequestTimeoutTest(parameterized.TestCase):
       self, request_timeout
   ):
     with self.assertRaisesRegex(ValueError, "must be positive"):
-      bidi_remote_model_interface.BidiRemoteModelInterface(
-          serve_id="test_serve_id",
-          robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
-          task_instruction_key="test_instruction_key",
-          proprioceptive_observation_keys=("test_joint_1",),
-          image_observation_keys=("test_camera_1",),
-          image_compression_jpeg_quality=75,
-          request_timeout=request_timeout,
-      )
+      _make_bidi_model(request_timeout=request_timeout)
 
   def test_interface_requires_request_timeout(self):
     kwargs = {
@@ -67,15 +145,7 @@ class RequestTimeoutTest(parameterized.TestCase):
 class BidiRemoteModelInterfaceTest(parameterized.TestCase):
 
   def test_interface(self):
-    bidi_model = bidi_remote_model_interface.BidiRemoteModelInterface(
-        serve_id="test_serve_id",
-        robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
-        task_instruction_key="test_instruction_key",
-        proprioceptive_observation_keys=("test_joint_1",),
-        image_observation_keys=("test_camera_1",),
-        image_compression_jpeg_quality=75,
-        request_timeout=30.0,
-    )
+    bidi_model = _make_bidi_model()
     self.assertIsInstance(
         bidi_model, bidi_remote_model_interface.BidiRemoteModelInterface
     )
@@ -98,14 +168,7 @@ class BidiRemoteModelInterfaceTest(parameterized.TestCase):
         "additional_obs_2": specs.StringArray(shape=())
     }
 
-    bidi_model = bidi_remote_model_interface.BidiRemoteModelInterface(
-        serve_id="test_serve_id",
-        robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
-        task_instruction_key="test_instruction_key",
-        proprioceptive_observation_keys=("test_joint_1",),
-        image_observation_keys=("test_camera_1",),
-        image_compression_jpeg_quality=75,
-        request_timeout=30.0,
+    bidi_model = _make_bidi_model(
         additional_observations_providers=[mock_provider_1, mock_provider_2],
     )
 
@@ -115,16 +178,8 @@ class BidiRemoteModelInterfaceTest(parameterized.TestCase):
     self.assertIn("additional_obs_2", bidi_model._string_observations_keys)
 
   def test_open_bidi_session(self):
-    bidi_model = bidi_remote_model_interface.BidiRemoteModelInterface(
-        serve_id="test_serve_id",
-        robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
-        task_instruction_key="test_instruction_key",
-        proprioceptive_observation_keys=("test_joint_1",),
-        image_observation_keys=("test_camera_1",),
-        image_compression_jpeg_quality=75,
-        request_timeout=45,
-    )
-    mock_session = mock.MagicMock(spec=bidi_session.BidiSession)
+    bidi_model = _make_bidi_model(request_timeout=45)
+    mock_session = _make_session()
     with mock.patch.object(
         bidi_session.BidiSession, "create", return_value=mock_session
     ) as mock_create:
@@ -138,196 +193,135 @@ class BidiRemoteModelInterfaceTest(parameterized.TestCase):
 
   def test_query_model_without_reset_raises_runtime_error(self):
     """Verifies that calling query_model before reset() raises RuntimeError."""
-    bidi_model = bidi_remote_model_interface.BidiRemoteModelInterface(
-        serve_id="test_serve_id",
-        robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
-        task_instruction_key="test_instruction_key",
-        proprioceptive_observation_keys=("test_joint_1",),
-        image_observation_keys=("test_camera_1",),
-        image_compression_jpeg_quality=75,
-        request_timeout=30.0,
-    )
-    obs = {
-        "test_camera_1": np.zeros((100, 100, 3), dtype=np.uint8),
-        "test_joint_1": np.array([0.0]),
-        "test_instruction_key": np.array(
-            "test_task_instruction", dtype=np.object_
-        ),
-    }
+    bidi_model = _make_bidi_model()
     with self.assertRaisesRegex(RuntimeError, "no active session"):
-      bidi_model.query_model(obs)
+      bidi_model.query_model(_make_obs())
 
-  def test_query_model_bidi(self):
-    bidi_model = bidi_remote_model_interface.BidiRemoteModelInterface(
-        serve_id="test_serve_id",
-        robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
-        task_instruction_key="test_instruction_key",
-        proprioceptive_observation_keys=("test_joint_1",),
-        image_observation_keys=("test_camera_1",),
-        image_compression_jpeg_quality=75,
-        request_timeout=30.0,
+  def test_query_model_records_telemetry(self):
+    bidi_model = _make_bidi_model()
+    mock_session = _make_session(ping=datetime.timedelta(milliseconds=15.5))
+    mock_session.get_response.return_value = _make_response(
+        [[1.0, 2.0], [3.0, 4.0]],
+        backend_request_time=datetime.datetime(
+            2026, 5, 15, 1, 0, 0, tzinfo=_UTC
+        ),
+        backend_response_time=datetime.datetime(
+            2026, 5, 15, 1, 0, 0, 50000, tzinfo=_UTC
+        ),
     )
-    mock_session = mock.MagicMock()
-    mock_session.use_msgpack = False
-    mock_session.last_backend_request_time = datetime.datetime(
-        2026, 5, 15, 1, 0, 0, tzinfo=datetime.timezone.utc
-    )
-    mock_session.last_backend_response_time = datetime.datetime(
-        2026, 5, 15, 1, 0, 0, 50000, tzinfo=datetime.timezone.utc
-    )
-    mock_response = mock.MagicMock()
-    mock_response.output_bytes = json.dumps(
-        {"action_chunk": [[1.0, 2.0], [3.0, 4.0]]}
-    ).encode("utf-8")
-    mock_response.final_chunk = True
-    mock_session.send_observation.return_value = 1
-    mock_session.get_response.return_value = mock_response
-    bidi_model._open_bidi_session = mock.MagicMock(return_value=mock_session)
-
-    # Initialize streaming session explicitly via reset()
+    mock_session.get_request_send_time.return_value = 100.025
+    mock_session.get_chunk_arrive_time.return_value = 100.095
+    _install_session(bidi_model, mock_session)
     bidi_model.reset()
 
-    obs = {
-        "test_camera_1": np.zeros((100, 100, 3), dtype=np.uint8),
-        "test_joint_1": np.array([0.0]),
-        "test_instruction_key": np.array(
-            "test_task_instruction", dtype=np.object_
-        ),
-    }
-    time_values = iter([100.0, 100.01, 100.02, 100.10])
+    # perf_counter() is read, in order: at query start, twice inside the image
+    # encoder (10ms), and around the chunk decode (5ms).
+    time_values = iter([100.0, 100.01, 100.02, 100.095, 100.10])
     with mock.patch.object(time, "perf_counter", side_effect=time_values):
-      action_chunk = bidi_model.query_model(obs).snapshot(
-          wait_until_exhausted=True
-      )
+      horizon = bidi_model.query_model(_make_obs(image_size=100))
+      action_chunk = horizon.snapshot(wait_until_exhausted=True)
 
     bidi_model._open_bidi_session.assert_called_once()
     mock_session.start.assert_called_once()
+    mock_session.ping.assert_called_once()
     mock_session.send_observation.assert_called_once()
     mock_session.get_response.assert_called_once_with(1, timeout=30.0)
+    mock_session.get_chunk_arrive_time.assert_called_once_with(1, 0)
     np.testing.assert_array_equal(
         action_chunk, np.array([[1.0, 2.0], [3.0, 4.0]])
     )
-    telemetry = bidi_model.get_telemetry()
-    self.assertIsNotNone(telemetry)
-    assert telemetry is not None
+
+    telemetry = horizon.telemetry
     self.assertEqual(
-        telemetry.request_time,
-        datetime.datetime(2026, 5, 15, 1, 0, 0, tzinfo=datetime.timezone.utc),
+        telemetry.server_request_time,
+        datetime.datetime(2026, 5, 15, 1, 0, 0, tzinfo=_UTC),
     )
     self.assertEqual(
-        telemetry.response_time,
-        datetime.datetime(
-            2026, 5, 15, 1, 0, 0, 50000, tzinfo=datetime.timezone.utc
-        ),
+        telemetry.server_response_time,
+        datetime.datetime(2026, 5, 15, 1, 0, 0, 50000, tzinfo=_UTC),
     )
-    self.assertIsNotNone(telemetry.remote_inference_duration)
-    assert telemetry.remote_inference_ms is not None
-    self.assertAlmostEqual(telemetry.remote_inference_ms, 50.0, places=1)
-    self.assertIsNotNone(telemetry.network_overhead_duration)
-    assert telemetry.network_overhead_ms is not None
-    self.assertAlmostEqual(telemetry.network_overhead_ms, 50.0, places=1)
-    self.assertIsNotNone(telemetry.client_image_encode_duration)
-    assert telemetry.client_image_encode_ms is not None
-    self.assertAlmostEqual(telemetry.client_image_encode_ms, 10.0, places=1)
+    self.assertEqual(telemetry.client_start_time_sec, 100.0)
+    self.assertEqual(telemetry.client_send_time_sec, 100.025)
+    self.assertEqual(telemetry.client_recv_times_sec, [100.095])
+    self.assertEqual(
+        _rounded(telemetry.latency_ms()),
+        {
+            "remote_inference_ms": 50.0,
+            "client_image_encode_ms": 10.0,
+            # (100.025 - 100.0) pre-send + (100.10 - 100.095) decode.
+            "client_processing_ms": 30.0,
+            # (100.095 - 100.025) stream round trip - 50ms remote.
+            "client_wire_transit_ms": 20.0,
+            # 70ms stream round trip + 30ms client processing.
+            "inference_total_ms": 100.0,
+            "network_overhead_ms": 50.0,
+            "server_ping_ms": 15.5,
+        },
+    )
 
     # Test close
     bidi_model.close()
     mock_session.close.assert_called_once()
     self.assertIsNone(bidi_model._bidi_session)
 
-  def test_query_model_partial_timestamps_sets_inference_time_none(self):
-    bidi_model = bidi_remote_model_interface.BidiRemoteModelInterface(
-        serve_id="test_serve_id",
-        robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
-        task_instruction_key="test_instruction_key",
-        proprioceptive_observation_keys=("test_joint_1",),
-        image_observation_keys=("test_camera_1",),
-        image_compression_jpeg_quality=75,
-        request_timeout=30.0,
+  def test_query_model_without_backend_timestamps_has_no_remote_inference(
+      self,
+  ):
+    bidi_model = _make_bidi_model()
+    mock_session = _make_session()
+    mock_session.get_response.return_value = _make_response(
+        [[1.0, 2.0]],
+        backend_response_time=datetime.datetime(
+            2026, 5, 15, 1, 0, 0, 50000, tzinfo=_UTC
+        ),
     )
-    mock_session = mock.MagicMock()
-    mock_session.use_msgpack = False
-    mock_session.last_backend_request_time = None
-    mock_session.last_backend_response_time = datetime.datetime(
-        2026, 5, 15, 1, 0, 0, 50000, tzinfo=datetime.timezone.utc
-    )
-    mock_response = mock.MagicMock()
-    mock_response.output_bytes = json.dumps(
-        {"action_chunk": [[1.0, 2.0]]}
-    ).encode("utf-8")
-    mock_response.final_chunk = True
-    mock_session.send_observation.return_value = 1
-    mock_session.get_response.return_value = mock_response
-    bidi_model._open_bidi_session = mock.MagicMock(return_value=mock_session)
+    _install_session(bidi_model, mock_session)
     bidi_model.reset()
 
-    obs = {
-        "test_camera_1": np.zeros((10, 10, 3), dtype=np.uint8),
-        "test_joint_1": np.array([0.0]),
-        "test_instruction_key": np.array("task", dtype=np.object_),
-    }
-    bidi_model.query_model(obs).snapshot(wait_until_exhausted=True)
-    telemetry = bidi_model.get_telemetry()
-    self.assertIsNotNone(telemetry)
-    assert telemetry is not None
-    self.assertIsNone(telemetry.remote_inference_duration)
-    self.assertIsNone(telemetry.remote_inference_ms)
+    horizon = bidi_model.query_model(_make_obs())
+    horizon.snapshot(wait_until_exhausted=True)
+
+    telemetry = horizon.telemetry
+    self.assertIsNone(telemetry.server_request_time)
+    self.assertIsNone(telemetry.server_duration)
     self.assertIsNone(telemetry.network_overhead_duration)
-    self.assertIsNone(telemetry.network_overhead_ms)
+    latency_ms = telemetry.latency_ms()
+    self.assertIsNone(latency_ms["remote_inference_ms"])
+    self.assertIsNone(latency_ms["network_overhead_ms"])
+    # Purely client-side metrics are still available.
+    self.assertIsNotNone(latency_ms["inference_total_ms"])
+    self.assertIsNotNone(latency_ms["client_processing_ms"])
+
+  def test_reset_tolerates_ping_failure(self):
+    bidi_model = _make_bidi_model()
+    mock_session = _make_session()
+    mock_session.ping.side_effect = grpc.RpcError("unreachable")
+    mock_session.get_response.return_value = _make_response([[1.0, 2.0]])
+    _install_session(bidi_model, mock_session)
+
+    bidi_model.reset()  # Must not raise.
+
+    horizon = bidi_model.query_model(_make_obs())
+    horizon.snapshot(wait_until_exhausted=True)
+    self.assertIsNone(horizon.telemetry.server_ping_duration)
+    self.assertIsNone(horizon.telemetry.latency_ms()["server_ping_ms"])
 
   def test_destructor_closes_session(self):
-    bidi_model = bidi_remote_model_interface.BidiRemoteModelInterface(
-        serve_id="test_serve_id",
-        robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
-        task_instruction_key="test_instruction_key",
-        proprioceptive_observation_keys=("test_joint_1",),
-        image_observation_keys=("test_camera_1",),
-        image_compression_jpeg_quality=75,
-        request_timeout=30.0,
-    )
-    mock_session = mock.MagicMock()
+    bidi_model = _make_bidi_model()
+    mock_session = _make_session()
     bidi_model._bidi_session = mock_session
     bidi_model.__del__()
     mock_session.close.assert_called_once()
     self.assertIsNone(bidi_model._bidi_session)
 
   def test_concurrent_query_model_thread_safe(self):
-    bidi_model = bidi_remote_model_interface.BidiRemoteModelInterface(
-        serve_id="test_serve_id",
-        robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
-        task_instruction_key="test_instruction_key",
-        proprioceptive_observation_keys=("test_joint_1",),
-        image_observation_keys=("test_camera_1",),
-        image_compression_jpeg_quality=75,
-        request_timeout=30.0,
-    )
-    mock_session = mock.MagicMock()
-    mock_session.use_msgpack = False
-    mock_session.last_backend_request_time = datetime.datetime(
-        2026, 5, 15, 1, 0, 0, tzinfo=datetime.timezone.utc
-    )
-    mock_session.last_backend_response_time = datetime.datetime(
-        2026, 5, 15, 1, 0, 0, 50000, tzinfo=datetime.timezone.utc
-    )
-    mock_response = mock.MagicMock()
-    mock_response.output_bytes = json.dumps(
-        {"action_chunk": [[1.0, 2.0]]}
-    ).encode("utf-8")
-    mock_response.final_chunk = True
-    mock_session.send_observation.return_value = 1
-    mock_session.get_response.return_value = mock_response
-
-    bidi_model._open_bidi_session = mock.MagicMock(return_value=mock_session)
+    bidi_model = _make_bidi_model()
+    mock_session = _make_session()
+    mock_session.get_response.return_value = _make_response([[1.0, 2.0]])
+    _install_session(bidi_model, mock_session)
     bidi_model.reset()
 
-    obs = {
-        "test_camera_1": np.zeros((100, 100, 3), dtype=np.uint8),
-        "test_joint_1": np.array([0.0]),
-        "test_instruction_key": np.array(
-            "test_task_instruction", dtype=np.object_
-        ),
-    }
-
+    obs = _make_obs(image_size=100)
     num_threads = 5
     with futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
       task_futures = [
@@ -350,46 +344,17 @@ class BidiRemoteModelInterfaceTest(parameterized.TestCase):
 
   def test_persistent_session_across_queries(self):
     """Verifies that query_model reuses the persistent session across queries."""
-    bidi_model = bidi_remote_model_interface.BidiRemoteModelInterface(
-        serve_id="test_serve_id",
-        robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
-        task_instruction_key="test_instruction_key",
-        proprioceptive_observation_keys=("test_joint_1",),
-        image_observation_keys=("test_camera_1",),
-        image_compression_jpeg_quality=75,
-        request_timeout=30.0,
-    )
-    mock_session = mock.MagicMock()
-    mock_session.use_msgpack = False
-    mock_session.last_backend_request_time = datetime.datetime(
-        2026, 5, 15, 1, 0, 0, tzinfo=datetime.timezone.utc
-    )
-    mock_session.last_backend_response_time = datetime.datetime(
-        2026, 5, 15, 1, 0, 0, 50000, tzinfo=datetime.timezone.utc
-    )
-    mock_response_1 = mock.MagicMock()
-    mock_response_1.output_bytes = json.dumps(
-        {"action_chunk": [[1.0, 2.0]]}
-    ).encode("utf-8")
-    mock_response_1.final_chunk = True
-    mock_response_2 = mock.MagicMock()
-    mock_response_2.output_bytes = json.dumps(
-        {"action_chunk": [[10.0, 20.0]]}
-    ).encode("utf-8")
-    mock_response_2.final_chunk = True
+    bidi_model = _make_bidi_model()
+    mock_session = _make_session()
     mock_session.send_observation.side_effect = [1, 2]
-    mock_session.get_response.side_effect = [mock_response_1, mock_response_2]
-
-    bidi_model._open_bidi_session = mock.MagicMock(return_value=mock_session)
+    mock_session.get_response.side_effect = [
+        _make_response([[1.0, 2.0]]),
+        _make_response([[10.0, 20.0]]),
+    ]
+    _install_session(bidi_model, mock_session)
     bidi_model.reset()
 
-    obs = {
-        "test_camera_1": np.zeros((100, 100, 3), dtype=np.uint8),
-        "test_joint_1": np.array([0.0]),
-        "test_instruction_key": np.array(
-            "test_task_instruction", dtype=np.object_
-        ),
-    }
+    obs = _make_obs(image_size=100)
 
     # Query 1: streams over session initialized by reset()
     chunk_1 = bidi_model.query_model(obs).snapshot(wait_until_exhausted=True)
@@ -406,34 +371,13 @@ class BidiRemoteModelInterfaceTest(parameterized.TestCase):
 
   def test_query_after_close_raises_error(self):
     """Verifies that calling query_model after close() raises RuntimeError."""
-    bidi_model = bidi_remote_model_interface.BidiRemoteModelInterface(
-        serve_id="test_serve_id",
-        robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
-        task_instruction_key="test_instruction_key",
-        proprioceptive_observation_keys=("test_joint_1",),
-        image_observation_keys=("test_camera_1",),
-        image_compression_jpeg_quality=75,
-        request_timeout=30.0,
-    )
-    mock_session = mock.MagicMock()
-    mock_session.use_msgpack = False
-    mock_response = mock.MagicMock()
-    mock_response.output_bytes = json.dumps(
-        {"action_chunk": [[1.0, 2.0]]}
-    ).encode("utf-8")
-    mock_response.final_chunk = True
-    mock_session.send_observation.return_value = 1
-    mock_session.get_response.return_value = mock_response
-    bidi_model._open_bidi_session = mock.MagicMock(return_value=mock_session)
+    bidi_model = _make_bidi_model()
+    mock_session = _make_session()
+    mock_session.get_response.return_value = _make_response([[1.0, 2.0]])
+    _install_session(bidi_model, mock_session)
     bidi_model.reset()
 
-    obs = {
-        "test_camera_1": np.zeros((100, 100, 3), dtype=np.uint8),
-        "test_joint_1": np.array([0.0]),
-        "test_instruction_key": np.array(
-            "test_task_instruction", dtype=np.object_
-        ),
-    }
+    obs = _make_obs(image_size=100)
 
     # First query succeeds
     bidi_model.query_model(obs).snapshot(wait_until_exhausted=True)
@@ -450,46 +394,14 @@ class BidiRemoteModelInterfaceTest(parameterized.TestCase):
 
   def test_reset_closes_previous_session_and_starts_new_session(self):
     """Verifies that reset() closes active session and immediately starts a new one."""
-    bidi_model = bidi_remote_model_interface.BidiRemoteModelInterface(
-        serve_id="test_serve_id",
-        robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
-        task_instruction_key="test_instruction_key",
-        proprioceptive_observation_keys=("test_joint_1",),
-        image_observation_keys=("test_camera_1",),
-        image_compression_jpeg_quality=75,
-        request_timeout=30.0,
-    )
-    mock_session_1 = mock.MagicMock()
-    mock_session_1.use_msgpack = False
-    mock_response_1 = mock.MagicMock()
-    mock_response_1.output_bytes = json.dumps(
-        {"action_chunk": [[1.0, 2.0]]}
-    ).encode("utf-8")
-    mock_response_1.final_chunk = True
-    mock_session_1.send_observation.return_value = 1
-    mock_session_1.get_response.return_value = mock_response_1
+    bidi_model = _make_bidi_model()
+    mock_session_1 = _make_session()
+    mock_session_1.get_response.return_value = _make_response([[1.0, 2.0]])
+    mock_session_2 = _make_session()
+    mock_session_2.get_response.return_value = _make_response([[3.0, 4.0]])
+    _install_session(bidi_model, mock_session_1, mock_session_2)
 
-    mock_session_2 = mock.MagicMock()
-    mock_session_2.use_msgpack = False
-    mock_response_2 = mock.MagicMock()
-    mock_response_2.output_bytes = json.dumps(
-        {"action_chunk": [[3.0, 4.0]]}
-    ).encode("utf-8")
-    mock_response_2.final_chunk = True
-    mock_session_2.send_observation.return_value = 1
-    mock_session_2.get_response.return_value = mock_response_2
-
-    bidi_model._open_bidi_session = mock.MagicMock(
-        side_effect=[mock_session_1, mock_session_2]
-    )
-
-    obs = {
-        "test_camera_1": np.zeros((100, 100, 3), dtype=np.uint8),
-        "test_joint_1": np.array([0.0]),
-        "test_instruction_key": np.array(
-            "test_task_instruction", dtype=np.object_
-        ),
-    }
+    obs = _make_obs(image_size=100)
 
     # reset() opens session 1
     bidi_model.reset()
@@ -514,48 +426,19 @@ class BidiRemoteModelInterfaceTest(parameterized.TestCase):
 
   def test_query_model_flags_only_the_final_chunk(self):
     """`is_exhausted` must reflect the server's `final_chunk` flag."""
-    bidi_model = bidi_remote_model_interface.BidiRemoteModelInterface(
-        serve_id="test_serve_id",
-        robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
-        task_instruction_key="test_instruction_key",
-        proprioceptive_observation_keys=("test_joint_1",),
-        image_observation_keys=("test_camera_1",),
-        image_compression_jpeg_quality=75,
-        request_timeout=30.0,
-    )
-    mock_session = mock.MagicMock()
-    mock_session.use_msgpack = False
-    mock_session.last_backend_request_time = None
-    mock_session.last_backend_response_time = None
-    first = modelserving_pb2.CmCustomBidiResponse(
-        response_type=modelserving_pb2.CmCustomBidiResponse.ACTION_CHUNK,
-        output_bytes=json.dumps({"action_chunk": [[1.0, 2.0]]}).encode("utf-8"),
-        chunk_index=0,
-        final_chunk=False,
-    )
-    last = modelserving_pb2.CmCustomBidiResponse(
-        response_type=modelserving_pb2.CmCustomBidiResponse.ACTION_CHUNK,
-        output_bytes=json.dumps({"action_chunk": [[3.0, 4.0]]}).encode("utf-8"),
-        chunk_index=1,
-        final_chunk=True,
-    )
-    mock_session.send_observation.return_value = 1
+    bidi_model = _make_bidi_model()
+    mock_session = _make_session()
     mock_session.get_response.side_effect = [
-        first,
+        _make_response([[1.0, 2.0]], chunk_index=0, final_chunk=False),
         TimeoutError(),
         TimeoutError(),
         TimeoutError(),
-        last,
+        _make_response([[3.0, 4.0]], chunk_index=1, final_chunk=True),
     ]
-    bidi_model._open_bidi_session = mock.MagicMock(return_value=mock_session)
+    _install_session(bidi_model, mock_session)
     bidi_model.reset()
 
-    obs = {
-        "test_camera_1": np.zeros((10, 10, 3), dtype=np.uint8),
-        "test_joint_1": np.array([0.0]),
-        "test_instruction_key": np.array("task", dtype=np.object_),
-    }
-    horizon = bidi_model.query_model(obs)
+    horizon = bidi_model.query_model(_make_obs())
 
     self.assertFalse(horizon.is_complete)
     self.assertFalse(horizon.is_exhausted)
@@ -567,95 +450,157 @@ class BidiRemoteModelInterfaceTest(parameterized.TestCase):
     )
     self.assertTrue(horizon.has_arrived_actions())
     self.assertEqual(horizon.available_actions_count, 2)
+    np.testing.assert_array_equal(
+        horizon.available_actions(), np.array([[1.0, 2.0], [3.0, 4.0]])
+    )
     horizon.take_next_action()
     self.assertTrue(horizon.has_arrived_actions())
     self.assertEqual(horizon.available_actions_count, 1)
+    np.testing.assert_array_equal(
+        horizon.available_actions(), np.array([[3.0, 4.0]])
+    )
     horizon.take_next_action()
     self.assertFalse(horizon.has_arrived_actions())
     self.assertEqual(horizon.available_actions_count, 0)
+    self.assertEqual(horizon.available_actions().shape[0], 0)
     self.assertTrue(horizon.is_exhausted)
+    # Each chunk's arrival was looked up against its own index.
+    mock_session.get_chunk_arrive_time.assert_has_calls(
+        [mock.call(1, 0), mock.call(1, 1)]
+    )
 
-  def test_bidi_model_telemetry_properties(self):
+  def test_available_actions_drains_newly_arrived_chunks(self):
+    """`available_actions` must drain ready chunks before slicing."""
+    bidi_model = _make_bidi_model()
+    mock_session = _make_session()
+    mock_session.get_response.side_effect = [
+        _make_response(
+            [[1.0, 2.0], [3.0, 4.0]], chunk_index=0, final_chunk=False
+        ),
+        TimeoutError(),
+        TimeoutError(),
+        _make_response([[5.0, 6.0]], chunk_index=1, final_chunk=True),
+    ]
+    _install_session(bidi_model, mock_session)
+    bidi_model.reset()
+
+    horizon = bidi_model.query_model(_make_obs())
+
+    np.testing.assert_array_equal(
+        horizon.available_actions(),
+        np.array([[1.0, 2.0], [3.0, 4.0]]),
+    )
+    np.testing.assert_array_equal(
+        horizon.take_next_action(), np.array([1.0, 2.0])
+    )
+    np.testing.assert_array_equal(
+        horizon.available_actions(),
+        np.array([[3.0, 4.0], [5.0, 6.0]]),
+    )
+
+  def test_bidi_model_telemetry_latency(self):
     telemetry = bidi_remote_model_interface.BidiModelTelemetry(
-        request_time=datetime.datetime(
-            2026, 5, 15, 1, 0, 0, tzinfo=datetime.timezone.utc
+        server_request_time=datetime.datetime(
+            2026, 5, 15, 1, 0, 0, tzinfo=_UTC
         ),
-        response_time=datetime.datetime(
-            2026, 5, 15, 1, 0, 0, 50000, tzinfo=datetime.timezone.utc
-        ),
-        remote_inference_duration=datetime.timedelta(milliseconds=50.0),
-        network_overhead_duration=datetime.timedelta(milliseconds=25.5),
+        server_response_times=[
+            datetime.datetime(2026, 5, 15, 1, 0, 0, 50000, tzinfo=_UTC)
+        ],
+        client_start_time_sec=10.0,
+        client_send_time_sec=10.012,
+        client_recv_times_sec=[10.0755],
+        client_decode_start_times_sec=[10.0755],
+        client_decode_end_times_sec=[10.0815],
         client_image_encode_duration=datetime.timedelta(milliseconds=8.2),
-        wire_transit_duration=datetime.timedelta(milliseconds=12.0),
-        client_processing_duration=datetime.timedelta(milliseconds=6.0),
+        server_ping_duration=datetime.timedelta(milliseconds=15.0),
         rng_key=[42],
     )
-    assert telemetry.remote_inference_ms is not None
-    self.assertAlmostEqual(telemetry.remote_inference_ms, 50.0)
-    assert telemetry.network_overhead_ms is not None
-    self.assertAlmostEqual(telemetry.network_overhead_ms, 25.5)
-    assert telemetry.client_image_encode_ms is not None
-    self.assertAlmostEqual(telemetry.client_image_encode_ms, 8.2)
-    assert telemetry.wire_transit_ms is not None
-    self.assertAlmostEqual(telemetry.wire_transit_ms, 12.0)
-    assert telemetry.client_processing_ms is not None
-    self.assertAlmostEqual(telemetry.client_processing_ms, 6.0)
+    latency_ms = telemetry.latency_ms()
+    self.assertEqual(
+        _rounded(latency_ms),
+        {
+            "remote_inference_ms": 50.0,
+            "client_image_encode_ms": 8.2,
+            # (10.0755 - 10.012) stream round trip - 50ms remote.
+            "client_wire_transit_ms": 13.5,
+            # (10.012 - 10.0) pre-send + (10.0815 - 10.0755) decode.
+            "client_processing_ms": 18.0,
+            # 63.5ms stream round trip + 18ms client processing.
+            "inference_total_ms": 81.5,
+            "network_overhead_ms": 31.5,
+            "server_ping_ms": 15.0,
+        },
+    )
     self.assertEqual(telemetry.rng_key, [42])
+
+  def test_bidi_model_telemetry_multi_chunk_accumulation(self):
+    telemetry = bidi_remote_model_interface.BidiModelTelemetry(
+        client_start_time_sec=10.0,
+        client_send_time_sec=10.010,
+    )
+    request_time = datetime.datetime(2026, 5, 15, 1, 0, 0, tzinfo=_UTC)
+    telemetry.record_chunk(
+        _make_response(
+            [[1.0]],
+            chunk_index=0,
+            final_chunk=False,
+            backend_request_time=request_time,
+            backend_response_time=request_time
+            + datetime.timedelta(milliseconds=30),
+        ),
+        client_recv_time_sec=10.050,
+        client_decode_start_time_sec=10.050,
+        client_decode_end_time_sec=10.055,
+        rng_key=None,
+    )
+    telemetry.record_chunk(
+        _make_response(
+            [[2.0]],
+            chunk_index=1,
+            final_chunk=True,
+            backend_request_time=request_time,
+            backend_response_time=request_time
+            + datetime.timedelta(milliseconds=60),
+        ),
+        client_recv_time_sec=10.080,
+        client_decode_start_time_sec=10.080,
+        client_decode_end_time_sec=10.088,
+        rng_key=[7],
+    )
+
+    self.assertEqual(telemetry.server_request_time, request_time)
+    self.assertLen(telemetry.server_response_times, 2)
+    self.assertEqual(telemetry.client_recv_times_sec, [10.050, 10.080])
+    self.assertEqual(telemetry.rng_key, [7])
+    latency_ms = _rounded(telemetry.latency_ms())
+    # remote_inference uses the latest chunk's response time (60ms).
+    self.assertEqual(latency_ms["remote_inference_ms"], 60.0)
+    # (10.010 - 10.0) + (5ms + 8ms) = 23ms.
+    self.assertEqual(latency_ms["client_processing_ms"], 23.0)
+    # (10.080 - 10.010) stream round trip + 23ms client processing.
+    self.assertEqual(latency_ms["inference_total_ms"], 93.0)
 
   def test_bidi_model_telemetry_defaults(self):
     telemetry = bidi_remote_model_interface.BidiModelTelemetry()
-    self.assertIsNone(telemetry.remote_inference_ms)
-    self.assertIsNone(telemetry.network_overhead_ms)
-    self.assertIsNone(telemetry.client_image_encode_ms)
-    self.assertIsNone(telemetry.wire_transit_ms)
-    self.assertIsNone(telemetry.client_processing_ms)
     self.assertIsNone(telemetry.rng_key)
-
-  def _make_bidi_model(self):
-    return bidi_remote_model_interface.BidiRemoteModelInterface(
-        serve_id="test_serve_id",
-        robotics_api_connection=constants.RoboticsApiConnectionType.CLOUD,
-        task_instruction_key="test_instruction_key",
-        proprioceptive_observation_keys=("test_joint_1",),
-        image_observation_keys=("test_camera_1",),
-        image_compression_jpeg_quality=75,
-        request_timeout=30.0,
+    self.assertEqual(
+        telemetry.latency_ms(),
+        {key: None for key in bidi_remote_model_interface.LATENCY_METRIC_KEYS},
     )
-
-  def _make_obs(self):
-    return {
-        "test_camera_1": np.zeros((10, 10, 3), dtype=np.uint8),
-        "test_joint_1": np.array([0.0]),
-        "test_instruction_key": np.array("task", dtype=np.object_),
-    }
 
   def test_query_model_yields_every_chunk_in_order(self):
-    bidi_model = self._make_bidi_model()
-    mock_session = mock.create_autospec(
-        bidi_session.BidiSession, instance=True, spec_set=True
-    )
-    mock_session.use_msgpack = False
-
-    def make_response(action_chunk, final_chunk=False):
-      return modelserving_pb2.CmCustomBidiResponse(
-          output_bytes=json.dumps({"action_chunk": action_chunk}).encode(
-              "utf-8"
-          ),
-          final_chunk=final_chunk,
-      )
-
+    bidi_model = _make_bidi_model()
+    mock_session = _make_session()
     mock_session.send_observation.return_value = 7
     mock_session.get_response.side_effect = [
-        make_response([[1.0, 2.0]]),
-        make_response([[3.0, 4.0]]),
-        make_response([[5.0, 6.0]], final_chunk=True),
+        _make_response([[1.0, 2.0]], chunk_index=0, final_chunk=False),
+        _make_response([[3.0, 4.0]], chunk_index=1, final_chunk=False),
+        _make_response([[5.0, 6.0]], chunk_index=2, final_chunk=True),
     ]
-    bidi_model._open_bidi_session = mock.create_autospec(
-        bidi_model._open_bidi_session, return_value=mock_session
-    )
+    _install_session(bidi_model, mock_session)
     bidi_model.reset()
 
-    horizon = bidi_model.query_model(self._make_obs())
+    horizon = bidi_model.query_model(_make_obs())
 
     np.testing.assert_array_equal(
         horizon.snapshot(wait_until_exhausted=True),
@@ -666,15 +611,9 @@ class BidiRemoteModelInterfaceTest(parameterized.TestCase):
 
   def test_query_model_sends_observation_eagerly(self):
     """The observation must be in flight before the caller reads any actions."""
-    bidi_model = self._make_bidi_model()
-    mock_session = mock.create_autospec(
-        bidi_session.BidiSession, instance=True, spec_set=True
-    )
-    mock_session.use_msgpack = False
-    mock_response = modelserving_pb2.CmCustomBidiResponse(
-        output_bytes=json.dumps({"action_chunk": [[1.0, 2.0]]}).encode("utf-8"),
-        final_chunk=True,
-    )
+    bidi_model = _make_bidi_model()
+    mock_session = _make_session()
+    mock_response = _make_response([[1.0, 2.0]])
     reads = []
 
     def get_response(request_id, timeout=None):
@@ -684,14 +623,11 @@ class BidiRemoteModelInterfaceTest(parameterized.TestCase):
       reads.append(mock_response)
       return mock_response
 
-    mock_session.send_observation.return_value = 1
     mock_session.get_response.side_effect = get_response
-    bidi_model._open_bidi_session = mock.create_autospec(
-        bidi_model._open_bidi_session, return_value=mock_session
-    )
+    _install_session(bidi_model, mock_session)
     bidi_model.reset()
 
-    horizon = bidi_model.query_model(self._make_obs())
+    horizon = bidi_model.query_model(_make_obs())
 
     # Not a single read yet, but the send must already have happened.
     mock_session.send_observation.assert_called_once()

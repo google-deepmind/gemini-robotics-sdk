@@ -39,9 +39,6 @@ from safari_sdk.model import model_interface as model_interface_lib
 from safari_sdk.model import remote_model_interface
 
 
-DEFAULT_JPEG_QUALITY = 95
-
-
 @dataclasses.dataclass(kw_only=True)
 class EpisodeStatistics:
   """Statistics for an episode.
@@ -73,14 +70,17 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
           additional_observations_provider.AdditionalObservationsProvider
       ] = (),
       robotics_api_connection: constants.RoboticsApiConnectionType = constants.RoboticsApiConnectionType.CLOUD,
-      image_compression_jpeg_quality: int = DEFAULT_JPEG_QUALITY,
+      image_compression_jpeg_quality: int = constants.DEFAULT_JPEG_QUALITY,
       num_retries: int = 1,
       action_conditioning_chunk_length: int | None = None,
       action_conditioning_resample_factor: float | None = None,
       hold_last_conditioning_action: bool = False,
       request_timeout: int | None = None,
+      verify_endpoint_equivalence: bool = True,
       model_interface: model_interface_lib.ModelInterface | None = None,
+      genai_base_url: str | None = None,
       reset_policy_on_task_instruction_change: bool = False,
+      idle_rewarm_threshold_s: float | None = None,
   ):
     """Initializes the evaluation policy.
 
@@ -126,22 +126,42 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
         previous action chunk.
       request_timeout: Timeout in seconds for remote model inference requests.
         If None, the default timeout is used.
+      verify_endpoint_equivalence: With several endpoints in `serve_id`, whether
+        to check on connection that the endpoints serve the same model: every
+        endpoint that reports a `serving_config` or `checkpoint_path` in its
+        server info must report the same one, see `RemoteModelInterface`. Only
+        used when `model_interface` is None; a provided `model_interface` keeps
+        its own setting.
       model_interface: Internal use only.
+      genai_base_url: Optional base URL override for `CLOUD_GENAI`.
       reset_policy_on_task_instruction_change: If True, resets the policy state
         if the instruction detected from the task instruction key in the
         observation changes between consecutive steps. Default is False.
+      idle_rewarm_threshold_s: If set, `initial_state` re-warms the policy
+        (drops pooled connections and sends a dummy inference) when no model
+        query happened for at least this many seconds. This avoids a stall on
+        the first inference of an episode caused by a stale keep-alive
+        connection. If None (default), no re-warm is performed.
     """
     if model_interface is None:
+      remote_kwargs: dict[str, Any] = {
+          'serve_id': serve_id,
+          'robotics_api_connection': robotics_api_connection,
+          'task_instruction_key': task_instruction_key,
+          'proprioceptive_observation_keys': proprioceptive_observation_keys,
+          'image_observation_keys': image_observation_keys,
+          'image_compression_jpeg_quality': image_compression_jpeg_quality,
+          'num_of_retries': num_retries,
+          'additional_observations_providers': (
+              additional_observations_providers
+          ),
+          'request_timeout': request_timeout,
+          'verify_endpoint_equivalence': verify_endpoint_equivalence,
+      }
+      if genai_base_url is not None:
+        remote_kwargs['genai_base_url'] = genai_base_url
       model_interface = remote_model_interface.RemoteModelInterface(
-          serve_id=serve_id,
-          robotics_api_connection=robotics_api_connection,
-          task_instruction_key=task_instruction_key,
-          proprioceptive_observation_keys=proprioceptive_observation_keys,
-          image_observation_keys=image_observation_keys,
-          image_compression_jpeg_quality=image_compression_jpeg_quality,
-          num_of_retries=num_retries,
-          additional_observations_providers=additional_observations_providers,
-          request_timeout=request_timeout,
+          **remote_kwargs
       )
     self._model = model_interface
 
@@ -170,7 +190,7 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
 
     self._replan_start_action_index = 0
 
-    self._dummy_state = np.zeros(())
+    self._dummy_state = np.zeros((), dtype=np.float32)
 
     self._model_output = np.array([])
     self._current_action_index = 0
@@ -196,6 +216,16 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
     )
     self._previous_task_instruction: str | None = None
 
+    # Warm-up / readiness tracking.
+    if idle_rewarm_threshold_s is not None and idle_rewarm_threshold_s < 0:
+      raise ValueError('idle_rewarm_threshold_s must be >= 0 or None.')
+    self._idle_rewarm_threshold_s = idle_rewarm_threshold_s
+    # Monotonic time of the last completed model query.
+    self._last_query_end_time: float | None = None
+    self._last_warmup_ok: bool | None = None
+    self._last_warmup_latency_ms: float | None = None
+    self._last_warmup_error: str | None = None
+
   def _initialize_episode_statistics(self):
     """Initializes the episode statistics."""
     self._episode_statistics = EpisodeStatistics(action_stall_count=0)
@@ -217,11 +247,17 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
     if self._action_spec is None:
       raise ValueError('Cannot call initial_state before calling step_spec.')
 
+    query_in_flight = False
     if self._inference_mode == constants.InferenceMode.ASYNCHRONOUS:
       # Cancel any pending futures on reset
       if self._future and self._future.running():
         self._future.cancel()
+      query_in_flight = self._future is not None and not self._future.done()
       self._future = None
+
+    # Never touch the connection while a request may still be using it.
+    if not query_in_flight and self._should_rewarm():
+      self.warmup()
 
     self._model_output = np.array([])
     self._current_action_index = 0
@@ -368,8 +404,8 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
         extra_spec,
     ), specs.Array(shape=(), dtype=np.float32)
 
-  def _setup(self):
-    """Initializes the policy."""
+  def _build_warmup_observation(self) -> dict[str, Any]:
+    """Returns a dummy observation matching the timestep spec."""
     if self._timestep_spec is None:
       raise ValueError('timestep_spec is None. Call step_spec first.')
 
@@ -385,8 +421,96 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
         if isinstance(spec, specs.StringArray)
     }
     empty_observation.update(non_empty_strings)
+    for key in self._image_observation_keys:
+      if (
+          key in empty_observation
+          and isinstance(empty_observation[key], np.ndarray)
+          and empty_observation[key].dtype == object
+      ):
+        empty_observation[key] = np.zeros(
+            empty_observation[key].shape, dtype=np.uint8
+        )
+    return empty_observation
 
-    self._actions_buffer = self._query_model(empty_observation)
+  def _should_rewarm(self) -> bool:
+    """Returns whether the policy has been idle long enough to re-warm."""
+    if self._idle_rewarm_threshold_s is None:
+      return False
+    if self._timestep_spec is None or self._action_spec is None:
+      return False
+    idle_s = self.seconds_since_last_query
+    return idle_s is None or idle_s >= self._idle_rewarm_threshold_s
+
+  def warmup(self, refresh_connection: bool = True) -> bool:
+    """Re-warms the policy with a dummy inference.
+
+    Optionally drops pooled connections first (if the model interface supports
+    it) so the dummy inference opens a fresh connection instead of reusing a
+    potentially stale keep-alive socket. Failures are logged and recorded but
+    not raised, so a transient failure does not abort the episode.
+
+    Must not be called while a model query is in flight.
+
+    Args:
+      refresh_connection: Whether to drop pooled connections before the dummy
+        inference.
+
+    Returns:
+      True if the dummy inference succeeded.
+    """
+    idle_s = self.seconds_since_last_query
+    start = time.perf_counter()
+    try:
+      if refresh_connection:
+        refresh_fn = getattr(self._model, 'refresh_connection', None)
+        if callable(refresh_fn):
+          refresh_fn()
+      self._query_model(self._build_warmup_observation())
+    except Exception as e:  # pylint: disable=broad-exception-caught
+      self._last_warmup_ok = False
+      self._last_warmup_error = f'{type(e).__name__}: {e}'
+      self._last_warmup_latency_ms = (time.perf_counter() - start) * 1000.0
+      logging.warning(
+          'Policy warm-up failed after %.1fms (idle=%s): %s',
+          self._last_warmup_latency_ms,
+          'n/a' if idle_s is None else f'{idle_s:.1f}s',
+          self._last_warmup_error,
+      )
+      return False
+    self._last_warmup_ok = True
+    self._last_warmup_error = None
+    self._last_warmup_latency_ms = (time.perf_counter() - start) * 1000.0
+    logging.info(
+        'Policy warm-up OK in %.1fms (idle=%s).',
+        self._last_warmup_latency_ms,
+        'n/a' if idle_s is None else f'{idle_s:.1f}s',
+    )
+    return True
+
+  @property
+  def seconds_since_last_query(self) -> float | None:
+    """Seconds since the last completed model query, or None if never."""
+    if self._last_query_end_time is None:
+      return None
+    return time.monotonic() - self._last_query_end_time
+
+  @property
+  def readiness(self) -> dict[str, Any]:
+    """Returns warm-up / readiness information for monitoring."""
+    return {
+        'last_warmup_ok': self._last_warmup_ok,
+        'last_warmup_latency_ms': self._last_warmup_latency_ms,
+        'last_warmup_error': self._last_warmup_error,
+        'seconds_since_last_query': self.seconds_since_last_query,
+        'idle_rewarm_threshold_s': self._idle_rewarm_threshold_s,
+    }
+
+  def _setup(self):
+    """Initializes the policy."""
+    if self._timestep_spec is None:
+      raise ValueError('timestep_spec is None. Call step_spec first.')
+
+    self._actions_buffer = self._query_model(self._build_warmup_observation())
 
     # We support only sequence of actions, that is a 2D array with (num_actions,
     # action_dim) shape.
@@ -397,11 +521,12 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
       )
     # First axis is the number of actions.
     num_of_actions_per_request = self._actions_buffer.shape[0]
-    # Verify and warn if the num_of_actions_per_request is not greater than
-    # the min replan interval + action_conditioning_chunk_length (accounting for
-    # action_conditioning_resample_factor). If not, the effective length of the
-    # action_conditioning chunk used to query the model would end up being less
-    # than the desired action_conditioning_chunk_length in ASYNCHRONOUS mode.
+    # Verify that num_of_actions_per_request is at least
+    # min_replan_interval + action_conditioning_chunk_length (accounting for
+    # action_conditioning_resample_factor). Otherwise, the effective length of
+    # the action_conditioning chunk used to query the model would end up being
+    # less than the desired action_conditioning_chunk_length in ASYNCHRONOUS
+    # mode.
     if (
         self._inference_mode == constants.InferenceMode.ASYNCHRONOUS
         and self._action_conditioning_chunk_length is not None
@@ -415,11 +540,11 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
       )
       if num_of_actions_per_request < required_buffer_size:
         raise ValueError(
-            'Number of actions per request must be greater than the sum of the'
-            ' action conditioning chunk length (after resampling if needed) and'
-            ' the minimum replan interval. Got'
+            'Number of actions per request must be at least the sum of the'
+            ' action conditioning chunk length (after resampling if needed)'
+            ' and the minimum replan interval. Got'
             f' {num_of_actions_per_request} actions per request, but'
-            f' require more than {required_buffer_size} actions.'
+            f' require at least {required_buffer_size} actions.'
             ' (Action conditioning chunk length:'
             f' {self._action_conditioning_chunk_length},'
             f' min replan interval: {self._min_replan_interval})'
@@ -468,27 +593,48 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
     self._last_extra = extra
     return action
 
+  def _wait_for_pending_future(
+      self, *, is_initial_step: bool
+  ) -> dict[str, np.ndarray]:
+    """Blocks until `self._future` completes and updates the action buffer."""
+    with self._model_output_lock:
+      future = self._future
+    if future is None:
+      raise ValueError('No actions left and no future to generate them.')
+    result_from_blocking_wait = future.result()
+    with self._model_output_lock:
+      extra = dict(self._last_query_stats_dict)
+      self._model_output = result_from_blocking_wait
+      self._current_action_index = self._actions_executed_during_inference
+      self._future = None
+    if not is_initial_step:
+      self._episode_statistics.action_stall_count += 1
+    return extra
+
   def _step_async(self, timestep: dm_env.TimeStep) -> np.ndarray:
     """Computes an action from the given observation.
 
     Method:
-    1. If Gemini Returned an action chunk, update the action buffer.
-    2. If no Gemini query is pending and the action buffer is less than the
-       minimum replan interval, trigger a new query.
-    3. If the action buffer is empty (first query) trigger a new query.
-    4. If there is more than one action in the buffer, update the index of the
-       action to be executed and return it.
-    5. If no actions are left, this will block until the next chunk is received.
+    1. If a pending Gemini query has completed, update the action buffer.
+    2. If no actions remain in the buffer while a query is already in flight,
+       block until that query completes and update the action buffer before
+       evaluating whether to replan.
+    3. If no Gemini query is pending and replanning is needed (including the
+       initial empty-buffer step), trigger a new query.
+    4. If no actions remain in the buffer (e.g. on the initial query), block
+       until the newly triggered query completes.
+    5. Consume the next action from the buffer, advance the index, and return
+       it.
 
     Args:
       timestep: An instance of environment `TimeStep`.
 
     Returns:
-        The next action to take.
+      The next action to take.
 
     Raises:
-        ValueError: If no actions are available and no future to generate them
-        is present.
+      ValueError: If no actions are available and no future to generate them is
+        present.
     """
     observation = timestep.observation
     is_initial_step = timestep.step_type == dm_env.StepType.FIRST
@@ -506,8 +652,21 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
         self._future = None
 
       actions_left = self._model_output.shape[0] - self._current_action_index
+      wait_for_in_flight_future = (
+          actions_left <= 0 and self._future is not None
+      )
 
-      # If not enough actions left and not generating, trigger a replan.
+    # If the previous buffer is exhausted while an overlapped query is still in
+    # flight, await that query before checking _should_replan() so any immediate
+    # replan conditions on all unconsumed actions before consuming the current
+    # step's action.
+    if wait_for_in_flight_future:
+      extra = self._wait_for_pending_future(is_initial_step=is_initial_step)
+
+    with self._model_output_lock:
+      actions_left = self._model_output.shape[0] - self._current_action_index
+
+      # If replanning is needed and no query is in flight, trigger a replan.
       if self._should_replan() and self._future is None:
         model_input_for_async = self._prepare_model_input_for_async(observation)
         self._future = self._executor.submit(
@@ -518,18 +677,10 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
         self._replan_start_action_index = self._current_action_index
         inference_sent = True
 
-    # If no actions left (first query), block until the future is done.
+    # If no actions left (e.g. initial query or synchronous exhaustion), block
+    # until the future is done.
     if actions_left <= 0:
-      if not self._future:
-        raise ValueError('No actions left and no future to generate them.')
-      result_from_blocking_wait = self._future.result()
-      extra = dict(self._last_query_stats_dict)
-      with self._model_output_lock:
-        self._model_output = result_from_blocking_wait
-        self._current_action_index = self._actions_executed_during_inference
-        self._future = None
-      if not is_initial_step:
-        self._episode_statistics.action_stall_count += 1
+      extra = self._wait_for_pending_future(is_initial_step=is_initial_step)
 
     # Consume the action.
     action_conditioning_chunk_length = self._action_conditioning_chunk_length
@@ -576,7 +727,7 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
     Returns:
       A deep copy of the model input, with changes for async inference.
     """
-    model_input_copy = copy.deepcopy(model_input)
+    model_input_copy = dict(model_input)
     # If needed, resample the conditioning chunk by the resampling factor before
     # trimming it to the desired action conditioning chunk length.
     remaining_actions = self._model_output[self._current_action_index :]
@@ -602,6 +753,7 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
     query_start = time.perf_counter()
     actions = self._model.query_model(observation)
     query_duration_ms = (time.perf_counter() - query_start) * 1000.0
+    self._last_query_end_time = time.monotonic()
     self._last_query_stats_dict = self._get_query_statistics(query_duration_ms)
     return actions
 
@@ -723,3 +875,14 @@ class GeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
   @property
   def episode_statistics(self) -> EpisodeStatistics:
     return copy.deepcopy(self._episode_statistics)
+
+  def close(self) -> None:
+    """Closes the policy resources and underlying model interface."""
+    if self._inference_mode == constants.InferenceMode.ASYNCHRONOUS:
+      if self._future and self._future.running():
+        self._future.cancel()
+      self._future = None
+      self._executor.shutdown(wait=False)
+    close_fn = getattr(self._model, 'close', None)
+    if callable(close_fn):
+      close_fn()

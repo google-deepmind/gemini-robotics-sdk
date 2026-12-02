@@ -121,6 +121,7 @@ class OrchestratorRobotJobWorkUnit:
     self._current_work_unit: work_unit.WorkUnit | None = None
     self._robot_job_id: str | None = None
     self._launch_command: str | None = None
+    self._priority: str | None = None
 
     self._work_unit_in_execution_stage: bool = False
 
@@ -129,15 +130,20 @@ class OrchestratorRobotJobWorkUnit:
     self._connection = None  # pyrefly: ignore[bad-assignment]
 
   def set_robot_job_info(
-      self, robot_job_id: str | None, launch_command: str | None
+      self,
+      robot_job_id: str | None,
+      launch_command: str | None,
+      priority: str | None,
   ) -> _RESPONSE:
     """Sets the robot job information to be used for work unit requests."""
     self._robot_job_id = robot_job_id
     self._launch_command = launch_command
+    self._priority = priority
     return _RESPONSE(
         success=True,
         robot_job_id=robot_job_id,
         launch_command=launch_command,
+        robot_job_priority=priority,
     )
 
   def get_current_work_unit(self) -> _RESPONSE:
@@ -148,8 +154,9 @@ class OrchestratorRobotJobWorkUnit:
           success=True,
           robot_job_id=self._current_work_unit.robotJobId,
           launch_command=self._launch_command,
+          robot_job_priority=self._priority,
           work_unit_id=self._current_work_unit.workUnitId,
-          work_unit=self._current_work_unit
+          work_unit=self._current_work_unit,
       )
 
   def request_work_unit(self) -> _RESPONSE:
@@ -188,7 +195,8 @@ class OrchestratorRobotJobWorkUnit:
           no_more_work_unit=True,
           robot_job_id=self._robot_job_id,
           launch_command=self._launch_command,
-          error_message=_ERROR_EMPTY_RESPONSE + error_id
+          robot_job_priority=self._priority,
+          error_message=_ERROR_EMPTY_RESPONSE + error_id,
       )
 
     as_json = json.dumps(response)
@@ -204,8 +212,9 @@ class OrchestratorRobotJobWorkUnit:
         robot_id=self._robot_id,
         robot_job_id=self._current_work_unit.robotJobId,
         launch_command=self._launch_command,
+        robot_job_priority=self._priority,
         work_unit_id=self._current_work_unit.workUnitId,
-        work_unit=self._current_work_unit
+        work_unit=self._current_work_unit,
     )
 
   def start_work_unit_software_asset_prep(self) -> _RESPONSE:
@@ -248,8 +257,9 @@ class OrchestratorRobotJobWorkUnit:
         robot_id=self._robot_id,
         robot_job_id=work_unit_response.robot_job_id,
         launch_command=self._launch_command,
+        robot_job_priority=self._priority,
         work_unit_id=work_unit_response.work_unit_id,
-        work_unit=self._current_work_unit
+        work_unit=self._current_work_unit,
     )
 
   def start_work_unit_scene_prep(self) -> _RESPONSE:
@@ -292,8 +302,9 @@ class OrchestratorRobotJobWorkUnit:
         robot_id=self._robot_id,
         robot_job_id=work_unit_response.robot_job_id,
         launch_command=self._launch_command,
+        robot_job_priority=self._priority,
         work_unit_id=work_unit_response.work_unit_id,
-        work_unit=self._current_work_unit
+        work_unit=self._current_work_unit,
     )
 
   def start_work_unit_execution(self) -> _RESPONSE:
@@ -336,8 +347,9 @@ class OrchestratorRobotJobWorkUnit:
         robot_id=self._robot_id,
         robot_job_id=work_unit_response.robot_job_id,
         launch_command=self._launch_command,
+        robot_job_priority=self._priority,
         work_unit_id=work_unit_response.work_unit_id,
-        work_unit=self._current_work_unit
+        work_unit=self._current_work_unit,
     )
 
   def insert_session_info(
@@ -394,6 +406,7 @@ class OrchestratorRobotJobWorkUnit:
         success=True,
         robot_id=self._robot_id,
         robot_job_id=work_unit_response.robot_job_id,
+        robot_job_priority=self._priority,
         work_unit_id=work_unit_response.work_unit_id,
         work_unit=self._current_work_unit,
     )
@@ -543,6 +556,7 @@ class OrchestratorRobotJobWorkUnit:
         robot_id=self._robot_id,
         robot_job_id=work_unit_response.robot_job_id,
         launch_command=self._launch_command,
+        robot_job_priority=self._priority,
         work_unit_id=work_unit_response.work_unit_id,
         work_unit=self._current_work_unit,
     )

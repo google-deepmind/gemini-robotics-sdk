@@ -25,8 +25,9 @@ import mcap.reader as mcap_reader
 import pytz
 import requests
 
-from safari_sdk import auth
+from safari_sdk import config
 
+_API_KEY_SAFARI = config.define_api_key_safari_config()
 
 _SESSION_SIZE_LIMIT_BYTES = 1 * 1024 * 1024
 _DEFAULT_CONNECT_TIMEOUT = 30
@@ -128,7 +129,7 @@ def upload_data_directory(
 ):
   """Upload data directory."""
 
-  api_key = auth.get_api_key()
+  api_key = _API_KEY_SAFARI.get_optional_value()
   if not api_key:
     raise ValueError('No API key found.')
 
@@ -200,7 +201,7 @@ def upload_single_file(
     timeout=(_DEFAULT_CONNECT_TIMEOUT, _DEFAULT_READ_TIMEOUT),
 ):
   """Upload a single file."""
-  api_key = auth.get_api_key()
+  api_key = _API_KEY_SAFARI.get_optional_value()
   if not api_key:
     raise ValueError('No API key found.')
 

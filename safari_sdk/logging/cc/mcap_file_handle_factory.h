@@ -30,8 +30,8 @@ namespace safari::logging {
 class McapFileHandleFactory : public BaseMcapFileHandleFactory {
  public:
   absl::StatusOr<std::unique_ptr<BaseMcapFileHandle>> Create(
-      const std::string& filename_prefix, int64_t shard_index,
-      int64_t first_publish_time_ns, const McapFileConfig* config) override;
+      const std::string& filename_prefix, int64_t start_nsec,
+      const McapFileConfig* config) override;
 };
 
 }  // namespace safari::logging

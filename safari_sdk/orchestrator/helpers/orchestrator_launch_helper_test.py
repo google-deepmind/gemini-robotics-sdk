@@ -37,7 +37,7 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
     )
     self.test_download_dir = tempfile.mkdtemp()
     self.launcher = orchestrator_launch_helper.OrchestratorLaunchHelper(
-        job_type_codes=["agentic"],
+        job_type_codes=["rnd_job_code_1"],
         robot_id="test_robot_1",
         download_dir=self.test_download_dir,
         orchestrator_helper_instance=self.mock_helper,
@@ -90,19 +90,19 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
         ],
         policies=[
             work_unit_data.PolicyDetails(
-                name="harness_spec",
-                usage="harness",
-                artifactIds=["art_harness_1"],
+                name="policy_spec_1",
+                usage="usage_type_1",
+                artifactIds=["art_policy_1"],
             ),
             work_unit_data.PolicyDetails(
-                name="er_spec",
-                usage="er",
-                artifactIds=["art_er_1"],
+                name="policy_spec_2",
+                usage="usage_type_2",
+                artifactIds=["art_policy_2"],
             ),
             work_unit_data.PolicyDetails(
-                name="vla_spec",
-                usage="vla",
-                artifactIds=["art_vla_1"],
+                name="policy_spec_3",
+                usage="usage_type_3",
+                artifactIds=["art_policy_3"],
             ),
         ],
     )
@@ -126,9 +126,9 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
     self.assertIn("art_launcher_1", artifact_ids)
     self.assertIn("art_launcher_2", artifact_ids)
     self.assertIn("art_launcher_custom", artifact_ids)
-    self.assertIn("art_harness_1", artifact_ids)
-    self.assertIn("art_er_1", artifact_ids)
-    self.assertIn("art_vla_1", artifact_ids)
+    self.assertIn("art_policy_1", artifact_ids)
+    self.assertIn("art_policy_2", artifact_ids)
+    self.assertIn("art_policy_3", artifact_ids)
     self.assertIn("python3 -m custom_service --port=8080", launch_commands)
     self.assertNotIn("deployment_version='1.0'", launch_commands)
 
@@ -178,7 +178,7 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
         api_response.OrchestratorAPIResponse(
             success=True,
             artifact=mock.MagicMock(
-                uri="http://storage.googleapis.com/test/bin_agentic",
+                uri="http://storage.googleapis.com/test/bin_1",
                 version="v1.0",
                 commitTime="2026-08-20T00:00:00Z",
             ),
@@ -186,7 +186,7 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
         api_response.OrchestratorAPIResponse(
             success=True,
             artifact=mock.MagicMock(
-                uri="http://storage.googleapis.com/test/bin_policy",
+                uri="http://storage.googleapis.com/test/bin_2",
                 version="v1.0",
                 commitTime="2026-08-20T00:00:00Z",
             ),
@@ -214,7 +214,7 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
         api_response.OrchestratorAPIResponse(
             success=True,
             artifact=mock.MagicMock(
-                uri="http://storage.googleapis.com/test/bin_agentic",
+                uri="http://storage.googleapis.com/test/bin_1",
                 version="v1.0",
                 commitTime="2026-08-20T00:00:00Z",
             ),
@@ -246,7 +246,7 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
         api_response.OrchestratorAPIResponse(
             success=True,
             artifact=mock.MagicMock(
-                uri="http://storage.googleapis.com/test/bin_agentic",
+                uri="http://storage.googleapis.com/test/bin_1",
                 version="v1.0",
                 commitTime="2026-08-20T00:00:00Z",
             ),
@@ -260,7 +260,7 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
         api_response.OrchestratorAPIResponse(
             success=True,
             artifact=mock.MagicMock(
-                uri="http://storage.googleapis.com/test/bin_agentic",
+                uri="http://storage.googleapis.com/test/bin_1",
                 version="v2.0",
                 commitTime="2026-08-20T01:00:00Z",
             ),
@@ -517,15 +517,15 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
         ),
         policies=[
             work_unit_data.PolicyDetails(
-                name="test_policy",
+                name="policy_spec_1",
                 description="test description",
-                usage="vla",
-                artifactIds=["art_vla"],
+                usage="usage_type_1",
+                artifactIds=["art_policy_1"],
                 parameters=[
                     work_unit_data.KvMsg(
-                        key="model_name",
+                        key="param_key_1",
                         value=work_unit_data.KvMsgValue(
-                            stringValue="gemini_robotics"
+                            stringValue="param_val_1"
                         ),
                         type=work_unit_data.KvMsgValueType.KV_MSG_VALUE_TYPE_STRING,
                     )
@@ -557,7 +557,7 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
     wu = work_unit_data.WorkUnit(
         workUnitId="wu_999",
         robotJobId="job_888",
-        obfuscatedJobTypeCode="agentic_eval",
+        obfuscatedJobTypeCode="rnd_job_code_1",
         stage=work_unit_data.WorkUnitStage.WORK_UNIT_STAGE_CREATED,
         outcome=work_unit_data.WorkUnitOutcome.WORK_UNIT_OUTCOME_UNSPECIFIED,
         note="Initial state",
@@ -569,15 +569,15 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
     )
     self.assertIn("Work Unit ID: wu_999", formatted_str)
     self.assertIn("Robot Job ID: job_888", formatted_str)
-    self.assertIn("Robot Job type: agentic_eval", formatted_str)
+    self.assertIn("Robot Job type: rnd_job_code_1", formatted_str)
     self.assertIn("Scene Preset ID: preset_123", formatted_str)
     self.assertIn("Setup Instructions: Place object on table", formatted_str)
     self.assertIn("param1: val1", formatted_str)
     self.assertIn("Artifact ID: ref_art_1", formatted_str)
     self.assertIn("Object ID: obj_1", formatted_str)
     self.assertIn("Overlay Text Label: Target Cup", formatted_str)
-    self.assertIn("Policy Name: test_policy", formatted_str)
-    self.assertIn("model_name: gemini_robotics", formatted_str)
+    self.assertIn("Policy Name: policy_spec_1", formatted_str)
+    self.assertIn("param_key_1: param_val_1", formatted_str)
     self.assertIn("Artifact ID: launcher_bin_1", formatted_str)
     self.assertIn("Launch Command: run.sh", formatted_str)
     self.assertIn("Was the grasp successful?", formatted_str)
@@ -610,7 +610,7 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
   def test_init_missing_robot_id_and_hostname_raises_value_error(self):
     with self.assertRaises(ValueError):
       orchestrator_launch_helper.OrchestratorLaunchHelper(
-          job_type_codes=["agentic"],
+          job_type_codes=["rnd_job_code_1"],
           robot_id=None,
           hostname=None,
           orchestrator_helper_instance=self.mock_helper,
@@ -618,7 +618,7 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
 
   def test_init_with_hostname_success(self):
     launcher = orchestrator_launch_helper.OrchestratorLaunchHelper(
-        job_type_codes=["agentic"],
+        job_type_codes=["rnd_job_code_1"],
         hostname="robot_hostname_1",
         orchestrator_helper_instance=self.mock_helper,
     )
@@ -737,7 +737,7 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
 
     download_only_launcher = (
         orchestrator_launch_helper.OrchestratorLaunchHelper(
-            job_type_codes=["agentic"],
+            job_type_codes=["rnd_job_code_1"],
             robot_id="test_robot_1",
             download_dir=self.test_download_dir,
             orchestrator_helper_instance=self.mock_helper,
@@ -774,6 +774,53 @@ class OrchestratorLaunchHelperTest(absltest.TestCase):
     mock_log_warning.assert_not_called()
     mock_log_wu.assert_not_called()
     self.mock_helper.disconnect.assert_called_once()
+
+  def test_fetch_launch_info_and_format_with_two_policies(self):
+    wu = work_unit_data.WorkUnit(
+        workUnitId="wu_777",
+        robotJobId="job_666",
+        obfuscatedJobTypeCode="rnd_job_code_2",
+        context=work_unit_data.WorkUnitContext(
+            policies=[
+                work_unit_data.PolicyDetails(
+                    name="policy_spec_1",
+                    usage="usage_type_1",
+                    artifactIds=["art_policy_1"],
+                ),
+                work_unit_data.PolicyDetails(
+                    name="policy_spec_2",
+                    usage="usage_type_2",
+                    artifactIds=["art_policy_2"],
+                ),
+            ],
+            launcherArtifacts=[
+                work_unit_data.LauncherArtifact(
+                    artifactId="art_launcher_1",
+                    launchCommand="cmd_launcher_1",
+                )
+            ],
+        ),
+    )
+    self.mock_helper.get_current_work_unit.return_value = (
+        api_response.OrchestratorAPIResponse(
+            success=True,
+            work_unit=wu,
+        )
+    )
+
+    artifact_ids, launch_commands = (
+        self.launcher.fetch_launch_info_from_orchestrator()
+    )
+    self.assertIn("art_policy_1", artifact_ids)
+    self.assertIn("art_policy_2", artifact_ids)
+    self.assertIn("art_launcher_1", artifact_ids)
+    self.assertEqual(launch_commands, ["cmd_launcher_1"])
+
+    info_str = orchestrator_launch_helper.format_orchestrator_work_unit_info(wu)
+    self.assertIn("Robot Job type: rnd_job_code_2", info_str)
+    self.assertIn("policy_spec_1", info_str)
+    self.assertIn("policy_spec_2", info_str)
+    self.assertNotIn("policy_spec_3", info_str)
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ from gdm_robotics.adapters import gymnasium_env_to_gdmr_env_wrapper as gym_wrapp
 from gdm_robotics.runtime import runloop as runloop_lib
 import rclpy
 
-from safari_sdk import utils
+from safari_sdk import config
 from safari_sdk.logging.python import episodic_logger as episodic_logger_lib
 from safari_sdk.model import constants
 from safari_sdk.model import gemini_robotics_policy
@@ -41,6 +41,7 @@ _ROBOT_ID = flags.DEFINE_string(
     "unused_robot_id",
     "The ID of the robot.",
 )
+_ROBOT_ID_CONFIG = config.define_robot_id_config()
 
 _LOGGING_OUTPUT_DIRECTORY = flags.DEFINE_string(
     "logging.output_directory",
@@ -95,7 +96,7 @@ class Actor:
     # Create the episodic logger.
     self.episodic_logger = None
     if _ENABLE_LOGGING.value:
-      robot_id = _ROBOT_ID.value or utils.get_required_robot_id()
+      robot_id = _ROBOT_ID.value or _ROBOT_ID_CONFIG.get_required_value()
       print(f"Using robot id: {robot_id}")
       self.episodic_logger = episodic_logger_lib.EpisodicLogger.create(
           agent_id=robot_id,

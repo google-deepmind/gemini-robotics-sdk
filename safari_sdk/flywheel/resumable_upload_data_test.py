@@ -266,7 +266,9 @@ class UploadDataDirectoryTest(parameterized.TestCase):
 
   @mock.patch.object(resumable_upload_data, '_check_session_size')
   @mock.patch.object(resumable_upload_data, '_upload_file')
-  @mock.patch.object(resumable_upload_data.auth, 'get_api_key')
+  @mock.patch.object(
+      resumable_upload_data._API_KEY_SAFARI, 'get_optional_value'
+  )
   def test_upload_data_directory_success_and_rename(
       self,
       mock_get_api_key,
@@ -300,7 +302,9 @@ class UploadDataDirectoryTest(parameterized.TestCase):
         os.path.exists(os.path.join(upload_data_dir.full_path, 'data1.mcap'))
     )
 
-  @mock.patch.object(resumable_upload_data.auth, 'get_api_key')
+  @mock.patch.object(
+      resumable_upload_data._API_KEY_SAFARI, 'get_optional_value'
+  )
   def test_upload_data_directory_no_api_key_raises_error(
       self, mock_get_api_key
   ):
@@ -317,7 +321,9 @@ class UploadSingleFilePublicTest(parameterized.TestCase):
 
   @mock.patch.object(resumable_upload_data, '_check_session_size')
   @mock.patch.object(resumable_upload_data, '_upload_file')
-  @mock.patch.object(resumable_upload_data.auth, 'get_api_key')
+  @mock.patch.object(
+      resumable_upload_data._API_KEY_SAFARI, 'get_optional_value'
+  )
   def test_upload_single_file_success(
       self,
       mock_get_api_key,
@@ -343,7 +349,9 @@ class UploadSingleFilePublicTest(parameterized.TestCase):
     self.assertIn('Uploaded successfully', msg)
     self.assertTrue(os.path.exists(file_path + '.uploaded'))
 
-  @mock.patch.object(resumable_upload_data.auth, 'get_api_key')
+  @mock.patch.object(
+      resumable_upload_data._API_KEY_SAFARI, 'get_optional_value'
+  )
   def test_upload_single_file_not_mcap(self, mock_get_api_key):
     mock_get_api_key.return_value = 'test_api_key_123'
     with self.assertRaisesRegex(ValueError, 'File must be an MCAP file.'):

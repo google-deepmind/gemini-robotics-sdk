@@ -51,6 +51,18 @@ class PayloadCodecTest(parameterized.TestCase):
         payload_codec._coerced_to_image_bytes(png_bytes), png_bytes
     )
 
+  def test_coerced_to_image_bytes_object_dtype(self):
+    jpeg_bytes = b"\xff\xd8\xff\xe0mock_jpeg"
+    self.assertEqual(
+        payload_codec._coerced_to_image_bytes(
+            np.array(jpeg_bytes, dtype=object)
+        ),
+        jpeg_bytes,
+    )
+    warmup_img = np.zeros((10, 10, 3), dtype=object)
+    encoded_bytes = payload_codec._coerced_to_image_bytes(warmup_img)
+    self.assertTrue(encoded_bytes.startswith(b"\xff\xd8\xff"))
+
   def test_coerced_to_image_bytes_part(self):
     part = types.Part(
         inline_data=types.Blob(
@@ -139,7 +151,53 @@ class PayloadCodecTest(parameterized.TestCase):
     self.assertIn("ImageContent", payload_codec.__all__)
     self.assertIn("RoboticsContentItem", payload_codec.__all__)
     self.assertIn("EncodedObservationPayload", payload_codec.__all__)
+    self.assertIn("SplitJsonPayload", payload_codec.__all__)
     self.assertIn("DecodedActionChunk", payload_codec.__all__)
+    self.assertIn("split_images_from_json_payload", payload_codec.__all__)
+    self.assertIn("extract_action_json_from_texts", payload_codec.__all__)
+
+  def test_split_images_from_json_payload(self):
+    img = np.zeros((10, 10, 3), dtype=np.uint8)
+    meta = json.dumps({
+        "images/cam_0": 0,
+        "task_instruction": "pick up cup",
+        "joints_pos": [0.1, 0.2],
+    })
+    encoded = payload_codec.encode_observation_payload(
+        [img, meta], image_compression_jpeg_quality=80, use_msgpack=False
+    )
+    split_payload = payload_codec.split_images_from_json_payload(
+        encoded.payload_bytes
+    )
+    self.assertIsInstance(split_payload, payload_codec.SplitJsonPayload)
+    self.assertLen(split_payload.named_images, 1)
+    self.assertEqual(split_payload.named_images[0][0], "cam_0")
+    self.assertTrue(
+        split_payload.named_images[0][1].startswith(b"\xff\xd8\xff")
+    )
+    self.assertEqual(
+        json.loads(split_payload.json_text),
+        {"task_instruction": "pick up cup", "joints_pos": [0.1, 0.2]},
+    )
+
+  def test_split_images_from_json_payload_errors(self):
+    with self.assertRaisesRegex(ValueError, "must be a JSON object"):
+      payload_codec.split_images_from_json_payload(b"[1, 2, 3]")
+    with self.assertRaisesRegex(ValueError, "Expected base64 image string"):
+      payload_codec.split_images_from_json_payload(
+          json.dumps({"images/cam_0": 123}).encode("utf-8")
+      )
+
+  def test_extract_action_json_from_texts(self):
+    action_str = json.dumps({"action_chunk": [[1.0, 2.0]]})
+    extracted = payload_codec.extract_action_json_from_texts(
+        ["some debug text", action_str]
+    )
+    self.assertEqual(json.loads(extracted), {"action_chunk": [[1.0, 2.0]]})
+
+  def test_extract_action_json_from_texts_errors(self):
+    with self.assertRaisesRegex(ValueError, "No action chunk found"):
+      payload_codec.extract_action_json_from_texts(["not json", '{"foo": 1}'])
 
   def test_decode_action_chunk_payload_json(self):
     data = {"action_chunk": [[1.0, 2.0], [3.0, 4.0]], "rng_key": [10, 20]}

@@ -25,5 +25,6 @@ message OrchestratorInfo {
   optional string agent_session_id = 6;
   optional string policy_name = 7;
   optional string task_instruction = 8;
+  optional string robot_job_priority = 9;
 }
 // Metadata for the Orca

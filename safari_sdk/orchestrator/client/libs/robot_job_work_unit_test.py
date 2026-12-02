@@ -32,12 +32,24 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         connection=mock_connection,
         robot_id="test_robot_id",
     )
+    set_info_response = work_unit_lib.set_robot_job_info(
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
+    )
+    self.assertTrue(set_info_response.success)
+    self.assertEqual(set_info_response.robot_job_id, "test_robot_job_id")
+    self.assertEqual(set_info_response.launch_command, "test_launch_command")
+    self.assertEqual(set_info_response.robot_job_priority, "test_priority")
+
     work_unit_lib._current_work_unit = mock.MagicMock(
         spec=robot_job_work_unit.work_unit.WorkUnit
     )
 
     response = work_unit_lib.get_current_work_unit()
     self.assertTrue(response.success)
+    self.assertEqual(response.launch_command, "test_launch_command")
+    self.assertEqual(response.robot_job_priority, "test_priority")
     self.assertIsInstance(
         response.work_unit, robot_job_work_unit.work_unit.WorkUnit
     )
@@ -170,13 +182,17 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
 
     response = work_unit_lib.request_work_unit()
     self.assertTrue(response.success)
     self.assertEqual(response.robot_id, "test_robot_id")
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
+    self.assertEqual(response.launch_command, "test_launch_command")
+    self.assertEqual(response.robot_job_priority, "test_priority")
     self.assertEqual(response.work_unit_id, "test_work_unit_id")
     self.assertIsInstance(
         response.work_unit, robot_job_work_unit.work_unit.WorkUnit
@@ -249,7 +265,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
 
     response = work_unit_lib.request_work_unit()
@@ -269,13 +287,17 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
 
     response = work_unit_lib.request_work_unit()
     self.assertTrue(response.success)
     self.assertTrue(response.no_more_work_unit)
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
+    self.assertEqual(response.launch_command, "test_launch_command")
+    self.assertEqual(response.robot_job_priority, "test_priority")
     self.assertEqual(
         response.error_message,
         robot_job_work_unit._ERROR_EMPTY_RESPONSE + "[Error ID: 123456789]",
@@ -293,7 +315,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
     work_unit_lib._current_work_unit = robot_job_work_unit.work_unit.WorkUnit(
         robotJobId="test_robot_job_id",
@@ -335,6 +359,8 @@ class RobotJobWorkUnitTest(absltest.TestCase):
     self.assertTrue(response.success)
     self.assertEqual(response.robot_id, "test_robot_id")
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
+    self.assertEqual(response.launch_command, "test_launch_command")
+    self.assertEqual(response.robot_job_priority, "test_priority")
     self.assertEqual(response.work_unit_id, "test_work_unit_id")
     self.assertIsInstance(
         response.work_unit, robot_job_work_unit.work_unit.WorkUnit
@@ -362,7 +388,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
     work_unit_lib._current_work_unit = robot_job_work_unit.work_unit.WorkUnit(
         robotJobId="test_robot_job_id",
@@ -419,7 +447,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
     work_unit_lib._current_work_unit = robot_job_work_unit.work_unit.WorkUnit(
         robotJobId="test_robot_job_id",
@@ -461,6 +491,8 @@ class RobotJobWorkUnitTest(absltest.TestCase):
     self.assertTrue(response.success)
     self.assertEqual(response.robot_id, "test_robot_id")
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
+    self.assertEqual(response.launch_command, "test_launch_command")
+    self.assertEqual(response.robot_job_priority, "test_priority")
     self.assertEqual(response.work_unit_id, "test_work_unit_id")
     self.assertIsInstance(
         response.work_unit, robot_job_work_unit.work_unit.WorkUnit
@@ -488,7 +520,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
     work_unit_lib._current_work_unit = robot_job_work_unit.work_unit.WorkUnit(
         robotJobId="test_robot_job_id",
@@ -545,7 +579,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
     work_unit_lib._current_work_unit = robot_job_work_unit.work_unit.WorkUnit(
         robotJobId="test_robot_job_id",
@@ -587,6 +623,8 @@ class RobotJobWorkUnitTest(absltest.TestCase):
     self.assertTrue(response.success)
     self.assertEqual(response.robot_id, "test_robot_id")
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
+    self.assertEqual(response.launch_command, "test_launch_command")
+    self.assertEqual(response.robot_job_priority, "test_priority")
     self.assertEqual(response.work_unit_id, "test_work_unit_id")
     self.assertIsInstance(
         response.work_unit, robot_job_work_unit.work_unit.WorkUnit
@@ -614,7 +652,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
     work_unit_lib._current_work_unit = robot_job_work_unit.work_unit.WorkUnit(
         robotJobId="test_robot_job_id",
@@ -669,7 +709,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
     work_unit_lib._current_work_unit = robot_job_work_unit.work_unit.WorkUnit(
         robotJobId="test_robot_job_id",
@@ -688,6 +730,7 @@ class RobotJobWorkUnitTest(absltest.TestCase):
     self.assertTrue(response.success)
     self.assertEqual(response.robot_id, "test_robot_id")
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
+    self.assertEqual(response.robot_job_priority, "test_priority")
     self.assertEqual(response.work_unit_id, "test_work_unit_id")
 
   def test_insert_session_info_not_in_execution(self):
@@ -846,7 +889,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
     work_unit_lib._current_work_unit = robot_job_work_unit.work_unit.WorkUnit(
         robotJobId="test_robot_job_id",
@@ -928,6 +973,8 @@ class RobotJobWorkUnitTest(absltest.TestCase):
     self.assertTrue(response.success)
     self.assertEqual(response.robot_id, "test_robot_id")
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
+    self.assertEqual(response.launch_command, "test_launch_command")
+    self.assertEqual(response.robot_job_priority, "test_priority")
     self.assertEqual(response.work_unit_id, "test_work_unit_id")
     self.assertIsInstance(
         response.work_unit, robot_job_work_unit.work_unit.WorkUnit
@@ -941,7 +988,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
     work_unit_lib._current_work_unit = robot_job_work_unit.work_unit.WorkUnit(
         robotJobId="test_robot_job_id",
@@ -994,7 +1043,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
 
     response = work_unit_lib.complete_work_unit(
@@ -1024,7 +1075,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
 
     response = work_unit_lib.complete_work_unit(
@@ -1054,7 +1107,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
 
     response = work_unit_lib.complete_work_unit(
@@ -1084,7 +1139,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
 
     response = work_unit_lib.complete_work_unit(
@@ -1114,7 +1171,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
 
     response = work_unit_lib.complete_work_unit(
@@ -1158,7 +1217,9 @@ class RobotJobWorkUnitTest(absltest.TestCase):
         robot_id="test_robot_id",
     )
     work_unit_lib.set_robot_job_info(
-        robot_job_id="test_robot_job_id", launch_command="test_launch_command"
+        robot_job_id="test_robot_job_id",
+        launch_command="test_launch_command",
+        priority="test_priority",
     )
     work_unit_lib._current_work_unit = robot_job_work_unit.work_unit.WorkUnit(
         robotJobId="test_robot_job_id",

@@ -72,7 +72,9 @@ import mcap.reader as mcap_reader
 import pytz
 import requests
 
-from safari_sdk import auth
+from safari_sdk import config
+
+_API_KEY_SAFARI = config.define_api_key_safari_config()
 
 _SESSION_SIZE_LIMIT_BYTES = 1 * 1024 * 1024
 _CHUNK_SIZE_BYTES = (
@@ -296,7 +298,7 @@ def upload_data_directory(
     robot_id: str,
 ) -> tuple[int, int, int]:
   """Upload data directory using resumable uploads."""
-  api_key = auth.get_api_key()
+  api_key = _API_KEY_SAFARI.get_optional_value()
   if not api_key:
     raise ValueError('No API key found.')
 
@@ -364,7 +366,7 @@ def upload_single_file(
     robot_id: str,
 ) -> tuple[bool, str]:
   """Upload a single file using resumable upload."""
-  api_key = auth.get_api_key()
+  api_key = _API_KEY_SAFARI.get_optional_value()
   if not api_key:
     raise ValueError('No API key found.')
 

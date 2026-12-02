@@ -313,6 +313,29 @@ class ObservationToModelQueryContentsTest(parameterized.TestCase):
     self.assertLen(images, 1)
     self.assertEqual(images[0], image_bytes)
 
+  def test_image_as_object_dtype_warmup_array_and_scalar_bytes(self):
+    warmup_array = np.zeros((64, 64, 3), dtype=object)
+    scalar_bytes = np.array(b'compressed_jpeg_bytes', dtype=object)
+    observation = {
+        'image': warmup_array,
+        'image_bytes': scalar_bytes,
+    }
+    contents = (
+        observation_to_model_query_contents.observation_to_model_query_contents(
+            observation=observation,
+            string_observations_keys=[],
+            task_instruction_key='instruction',
+            image_observation_keys=('image', 'image_bytes'),
+            proprioceptive_observation_keys=[],
+        )
+    )
+    images = contents[:-1]
+    self.assertLen(images, 2)
+    self.assertIsInstance(images[0], np.ndarray)
+    self.assertEqual(images[0].dtype, np.uint8)
+    self.assertEqual(images[0].shape, (64, 64, 3))
+    self.assertEqual(images[1], b'compressed_jpeg_bytes')
+
   def test_invalid_image_dims_raises_error(self):
     observation = {
         self.image_obs_key: np.zeros((64, 64), dtype=np.uint8),

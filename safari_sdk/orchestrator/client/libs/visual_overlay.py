@@ -81,7 +81,7 @@ class OrchestratorRenderer:
 
     self._overlay_image = Image.new(
         mode="RGB",
-        size=(self._overlay_x_size, self._overlay_y_size),
+        size=(self._overlay_x_size, self._overlay_y_size),  # pyrefly: ignore[bad-argument-type]
         color=self._overlay_bg_color,
     )
     self._overlay_image_np = np.array(self._overlay_image)
@@ -111,7 +111,7 @@ class OrchestratorRenderer:
     """Resets all object settings."""
     self._overlay_image = Image.new(
         mode="RGB",
-        size=(self._overlay_x_size, self._overlay_y_size),
+        size=(self._overlay_x_size, self._overlay_y_size),  # pyrefly: ignore[bad-argument-type]
         color=self._overlay_bg_color,
     )
     self._overlay_image_np = np.array(self._overlay_image)

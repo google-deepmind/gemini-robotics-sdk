@@ -16,7 +16,6 @@
 #define SAFARI_LOGGING_CC_MCAP_FILE_HANDLE_H_
 
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <string>
 
@@ -27,8 +26,8 @@
 #include <absl/strings/string_view.h>
 #include <mcap/types.hpp>
 #include <mcap/writer.hpp>
-#include <google/protobuf/descriptor.h>
 #include "safari_sdk/logging/cc/mcap_write_op.h"
+#include "safari_sdk/logging/cc/received_segments_builder.h"
 
 namespace safari::logging {
 
@@ -43,30 +42,33 @@ class BaseMcapFileHandle {
   virtual ~BaseMcapFileHandle() = default;
   virtual int64_t total_messages_size_bytes() const = 0;
   virtual int64_t shard_index() const = 0;
-  virtual int64_t last_publish_time_ns() const = 0;
+  virtual void UpdateStopTimeNs(int64_t stop_time_ns) {}
 };
 
-// Class that is used to encapsulate the state of a single MCAP file.
+// Class that encapsulates MCAP file writing, automatic shard rollover, and
+// cross-shard FileMetadata segment tracking for a session or episode. Only a
+// single McapFileHandle needed across the whole session / episode.
+//
 // This class is thread-compatible. Calls to WriteMessage() and Create() are
 // expected to be synchronized by the caller.
 class McapFileHandle : public BaseMcapFileHandle {
  public:
   static absl::StatusOr<std::unique_ptr<McapFileHandle>> Create(
-      absl::string_view episode_uuid, int64_t shard_index,
-      int64_t first_publish_time_ns,
+      absl::string_view episode_uuid, int64_t start_nsec,
       const McapFileConfig* config ABSL_ATTRIBUTE_LIFETIME_BOUND);
 
   // McapFileHandle is not copyable or movable.
-  // This is to manage the lifetime of the writer.
   McapFileHandle(const McapFileHandle&) = delete;
   McapFileHandle& operator=(const McapFileHandle&) = delete;
 
+  // This is to manage the lifetime of the writer.
   ~McapFileHandle() override;
 
-  // Writes a message to the MCAP file corresponding this file handle, at
-  // filename_.
+  // Writes a message to the current MCAP shard file at filename_, automatically
+  // rolling over to a new shard file first if `file_shard_size_limit_bytes`
+  // would be exceeded.
   // This method calls RegisterSchemaAndChannels() to register the schema
-  // and channels for the topic and descriptor in the op if they have not
+  // and channels for the topic and descriptor/schema in the op if they have not
   // been registered yet.
   absl::Status WriteMessage(const McapWriteOp& op) override;
 
@@ -74,13 +76,23 @@ class McapFileHandle : public BaseMcapFileHandle {
 
   int64_t shard_index() const override;
 
-  int64_t last_publish_time_ns() const override;
+  void UpdateStopTimeNs(int64_t stop_time_ns) override;
 
  private:
-  McapFileHandle(absl::string_view filename, absl::string_view tmp_file_path,
-                 int64_t shard_index, int64_t first_publish_time_ns,
-                 const McapFileConfig* config,
-                 std::unique_ptr<mcap::McapWriter> writer);
+  McapFileHandle(absl::string_view episode_uuid, int64_t start_nsec,
+                 const McapFileConfig* config);
+
+  // Opens a new temporary MCAP file in `{config_->output_dir}/tmp/` for the
+  // current `shard_index_`.
+  absl::Status OpenCurrentShardFile();
+
+  // Writes FileMetadata (calling segments_builder_.Cut()), closes the current
+  // MCAP writer, and moves the file to its final dated directory.
+  void FinalizeAndCloseCurrentShard();
+
+  // Finalizes the current shard, increments `shard_index_`, resets per-shard
+  // state, and opens the next shard file.
+  absl::Status RolloverShard();
 
   // Closes the MCAP writer, flushing any pending messages to the file.
   // Also moves the file to the final location and removes write permissions for
@@ -89,15 +101,19 @@ class McapFileHandle : public BaseMcapFileHandle {
   // {config_->output_dir}/{YYYY}/{MM}/{DD}/{filename_}
   void Close();
 
-  // Registers a schema and channels for the given topic and descriptor.
+  // Registers a schema and channels for the given op on the current shard.
   // Returns the channel id for the given topic.
-  mcap::ChannelId RegisterSchemaAndChannels(
-      absl::string_view topic, const google::protobuf::Descriptor* descriptor);
+  mcap::ChannelId RegisterSchemaAndChannels(const McapWriteOp& op);
 
-  // Creates a file metadata proto and writes it to the MCAP file.
-  // This is called when the McapFileHandle is destroyed, as each file must have
-  // a file metadata proto at the end of the file.
+  // Creates a file metadata proto via `segments_builder_.Cut()` and writes it
+  // to the MCAP file.
+  // This is called when the current shard is finalized or when the
+  // McapFileHandle is destroyed, as each file must have a file metadata proto
+  // at the end of the file.
   void CreateFileMetadataProto();
+
+  // The unique identifier for the episode or session.
+  std::string episode_uuid_;
 
   // The filename of the MCAP file, without the full path.
   // For example, if the full path is
@@ -115,23 +131,22 @@ class McapFileHandle : public BaseMcapFileHandle {
   // This is not owned by the McapFileHandle and must outlive it.
   const McapFileConfig* config_;
 
+  // Tracks received message segments across shards to populate the file
+  // metadata proto.
+  ReceivedSegmentsBuilder segments_builder_;
+
   // The MCAP writer for the MCAP file.
   std::unique_ptr<mcap::McapWriter> writer_;
+
   // A map of topic to channel id for channels that are registered to the
   // MCAP writer.
   absl::flat_hash_map<std::string, mcap::ChannelId> topic_to_channel_id_map_;
-
-  // The first publish time of any message written to the MCAP file.
-  // This is used to populate the file metadata proto.
-  int64_t first_publish_time_ns_ = std::numeric_limits<int64_t>::max();
-  // The last publish time of any message written to the MCAP file.
-  // This is used to populate the file metadata proto.
-  int64_t last_publish_time_ns_ = 0;
 
   // The total size of all messages written to the MCAP file in bytes.
   // This size is calculated before compression and does not include MCAP
   // metadata overhead.
   int64_t total_messages_size_bytes_ = 0;
+
   // The shard number of this file handle.
   // The shard number represents the number of times the episode that this file
   // handle is associated with has been sharded across files.

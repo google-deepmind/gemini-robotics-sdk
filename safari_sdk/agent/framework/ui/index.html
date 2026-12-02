@@ -1106,11 +1106,18 @@
       const container = document.getElementById('imageDisplay');
       try {
         const imgData = eventData.data;
+        let src = null;
         if (imgData && imgData.startsWith && imgData.startsWith('data:image')) {
-          container.innerHTML = `<img src="${imgData}" alt="Live feed">`;
+          src = imgData;
         } else if (typeof imgData === 'string' && imgData.length > 100) {
-          container.innerHTML = `<img src="data:image/jpeg;base64,${imgData}" alt="Live feed">`;
+          src = 'data:image/jpeg;base64,' + imgData;
+        } else {
+          return;
         }
+        const img = document.createElement('img');
+        img.alt = 'Live feed';
+        img.src = src;
+        container.replaceChildren(img);
       } catch (e) {
         console.error('Error displaying image:', e);
       }
@@ -1234,9 +1241,10 @@
         if (typeStr === 'SYSTEM_LOG') {
           try {
             const logData = typeof data.data === 'object' ? data.data : JSON.parse(data.data);
-            const levelClass = 'type-LOG_' + logData.level;
+            const knownLevels = ['INFO', 'WARNING', 'ERROR', 'DEBUG', 'CRITICAL'];
+            const levelClass = knownLevels.includes(logData.level) ? 'type-LOG_' + logData.level : 'type-SYSTEM_LOG';
             summary = escapeHtml(logData.message);
-            details = `Level: ${logData.level}\nModule: ${logData.module}\nFunction: ${logData.funcName}\nLine: ${logData.lineno}`;
+            details = escapeHtml(`Level: ${logData.level}\nModule: ${logData.module}\nFunction: ${logData.funcName}\nLine: ${logData.lineno}`);
             item.innerHTML = `
               <div class="event-header" onclick="this.parentElement.classList.toggle('expanded')">
                 <span class="event-caret">▶</span>

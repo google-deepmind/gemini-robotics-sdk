@@ -154,6 +154,45 @@ absl::Status ThreadPoolLogWriter::FinalizeEpisode(
   return absl::OkStatus();
 }
 
+void ThreadPoolLogWriter::Flush() {
+  if (workers_.empty()) {
+    return;
+  }
+  {
+    absl::MutexLock lock(pending_ops_mutex_);
+    auto all_operations_completed =
+        [this]() ABSL_EXCLUSIVE_LOCKS_REQUIRED(pending_ops_mutex_) {
+          for (const auto& [unused_uuid, count] : pending_ops_) {
+            if (count != 0) {
+              return false;
+            }
+          }
+          return true;
+        };
+    pending_ops_mutex_.Await(absl::Condition(&all_operations_completed));
+  }
+  ProcessEpisodeDataToBeDestroyed();
+}
+
+int64_t ThreadPoolLogWriter::GetNumShards(absl::string_view episode_uuid) {
+  if (!workers_.empty()) {
+    absl::MutexLock lock(pending_ops_mutex_);
+    auto episode_operations_completed =
+        [this, episode_uuid]()
+            ABSL_EXCLUSIVE_LOCKS_REQUIRED(pending_ops_mutex_) {
+              auto it = pending_ops_.find(episode_uuid);
+              return it == pending_ops_.end() || it->second == 0;
+            };
+    pending_ops_mutex_.Await(absl::Condition(&episode_operations_completed));
+  }
+  absl::MutexLock lock(file_handles_mutex_);
+  auto it = file_handles_.find(episode_uuid);
+  if (it == file_handles_.end()) {
+    return 0;
+  }
+  return it->second->shard_index() + 1;
+}
+
 void ThreadPoolLogWriter::EnqueueEpisodeData(
     std::unique_ptr<EpisodeData> episode_data, EnqueueMcapFileOptions options) {
   {
@@ -226,6 +265,15 @@ void ThreadPoolLogWriter::ProcessEpisodeData(
   if (num_timesteps == 0) {
     LOG(ERROR)
         << "ThreadPoolLogWriter: Received EpisodeData with has no timesteps.";
+    // Still release the pending operation and defer destruction to a thread
+    // that holds the GIL, so that Flush/GetNumShards/FinalizeEpisode do not
+    // wait forever on this episode.
+    {
+      absl::MutexLock lock(pending_ops_mutex_);
+      pending_ops_[options.episode_uuid] -= 1;
+    }
+    absl::MutexLock lock(episode_data_to_be_destroyed_mutex_);
+    episode_data_to_be_destroyed_.push(std::move(episode_data));
     return;
   }
 
@@ -284,6 +332,9 @@ void ThreadPoolLogWriter::ProcessSessionData(
       .topic = options.topic,
       .publish_time_ns = options.timestamp_ns,
       .log_time_ns = absl::ToUnixNanos(absl::Now()),
+      // Exempt the session from shard rollover so a single MCAP file contains
+      // the full episode instead of rolling over just to write the session.
+      .exempt_from_shard_size_limit = true,
   };
   absl::Status status = ProcessMcapWriteOp(write_op);
   if (!status.ok()) {
@@ -314,41 +365,12 @@ absl::Status ThreadPoolLogWriter::ProcessMcapWriteOp(const McapWriteOp& op) {
 absl::StatusOr<BaseMcapFileHandle*> ThreadPoolLogWriter::GetOrCreateFileHandle(
     const McapWriteOp& op) {
   auto it = file_handles_.find(op.episode_uuid);
-
-  int64_t shard_count = 0;
-  int64_t first_publish_time_ns = op.publish_time_ns;
-
   if (it != file_handles_.end()) {
-    BaseMcapFileHandle* file_handle = it->second.get();
-    // If the current file handle can still fit the message, then we will use
-    // the current file handle.
-    if ((op.serialized_message.size() +
-         file_handle->total_messages_size_bytes()) <=
-        mcap_file_config_.file_shard_size_limit_bytes) {
-      return file_handle;
-    } else {
-      // Increment the shard count for the new file handle.
-      shard_count = file_handle->shard_index() + 1;
-      // Set the first publish time to the last publish time of the previous
-      // file handle.
-      first_publish_time_ns = file_handle->last_publish_time_ns();
-
-      // Otherwise, destroy the current file handle and create a new one.
-      file_handles_.erase(it);
-    }
-  }
-
-  if (op.serialized_message.size() >
-      mcap_file_config_.file_shard_size_limit_bytes) {
-    LOG(WARNING) << "Writing message with size=" << op.serialized_message.size()
-                 << " which is greater than the file_shard_size_limit_bytes: "
-                 << mcap_file_config_.file_shard_size_limit_bytes
-                 << " for episode: " << op.episode_uuid;
+    return it->second.get();
   }
 
   absl::StatusOr<std::unique_ptr<BaseMcapFileHandle>> new_file_handle =
-      mcap_file_handle_factory_->Create(op.episode_uuid, shard_count,
-                                        first_publish_time_ns,
+      mcap_file_handle_factory_->Create(op.episode_uuid, /*start_nsec=*/0,
                                         &mcap_file_config_);
   if (!new_file_handle.ok()) {
     return new_file_handle.status();

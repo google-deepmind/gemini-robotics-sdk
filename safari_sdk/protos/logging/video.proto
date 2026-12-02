@@ -38,6 +38,15 @@ message VideoChunkInfo {
     AVI = 3;
     WEBM = 4;
   }
+
+  // The video compression codec of the video chunk.
+  enum Codec {
+    CODEC_UNKNOWN = 0;
+    H264 = 1;
+    AV1 = 2;
+    VP9 = 3;
+  }
+
   optional Format format = 1;
   optional int64 num_samples = 2;
 
@@ -50,6 +59,9 @@ message VideoChunkInfo {
 
   // Timestamps of (a subset of) frames.
   repeated FrameTimestamp sampled_frame_timestamps = 6;
+
+  // The codec of the video chunk.
+  optional Codec codec = 7;
 }
 
 // The timestamp of the log entry (e.g. MCAP message timestamp) enclosing this

@@ -73,12 +73,14 @@ class EvalPolicyParams:
 
 def _print_orchestrator_work_unit_info(
     work_unit: orchestrator_helper.WORK_UNIT,
+    robot_job_priority: str | None = None,
 ) -> None:
   """Prints out details of the given work unit dataclass."""
   print(f" Work Unit dataclass: {work_unit}\n")
   print(" ----------------------------------------------------------------\n")
   print(f" Robot Job type: {work_unit.obfuscatedJobTypeCode}")
   print(f" Robot Job ID: {work_unit.robotJobId}")
+  print(f" Robot Job priority: {robot_job_priority}")
   print(f" Work Unit ID: {work_unit.workUnitId}")
   print(f" Work Unit stage: {work_unit.stage}")
   print(f" Work Unit outcome: {work_unit.outcome}")
@@ -325,7 +327,10 @@ def run_mock_eval_loop(params: EvalPolicyParams) -> None:
     print(" - Current work unit information -\n")
     work_unit = response.work_unit
     assert work_unit is not None
-    _print_orchestrator_work_unit_info(work_unit=work_unit)
+    _print_orchestrator_work_unit_info(
+        work_unit=work_unit,
+        robot_job_priority=response.robot_job_priority,
+    )
 
     print(" - Starting software asset prep for current work unit -\n")
     response = params.orchestrator_client.start_work_unit_software_asset_prep()

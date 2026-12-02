@@ -99,6 +99,7 @@ class OrchestratorRobotJob:
           robot_job=self._current_robot_job,
           robot_job_id=self._current_robot_job.robotJobId,
           launch_command=self._current_robot_job.launchCommand,
+          robot_job_priority=self._current_robot_job.priority,
       )
 
   def request_robot_job(self) -> _RESPONSE:
@@ -164,4 +165,5 @@ class OrchestratorRobotJob:
         robot_id=self._robot_id,
         robot_job_id=self._current_robot_job.robotJobId,
         launch_command=self._current_robot_job.launchCommand,
+        robot_job_priority=self._current_robot_job.priority,
     )

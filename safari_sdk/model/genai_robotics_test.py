@@ -15,6 +15,7 @@
 import base64
 import datetime
 import json
+from typing import Any
 from unittest import mock
 
 from absl import flags
@@ -61,10 +62,10 @@ class GenaiRoboticsTest(parameterized.TestCase):
       )
       self.assertIsNotNone(client)
       mock_build.assert_called_once_with(
-          serviceName=genai_robotics.auth._DEFAULT_SERVICE_NAME,
-          version=genai_robotics.auth._DEFAULT_VERSION,
+          serviceName=genai_robotics.service._DEFAULT_SERVICE_NAME,
+          version=genai_robotics.service._DEFAULT_VERSION,
           discoveryServiceUrl=(
-              genai_robotics.auth._DEFAULT_DISCOVERY_SERVICE_URL
+              genai_robotics.service._DEFAULT_DISCOVERY_SERVICE_URL
           ),
           developerKey="test_api_key",
           http=mock.ANY,
@@ -259,7 +260,11 @@ class GenaiRoboticsTest(parameterized.TestCase):
   @mock.patch.object(genai_robotics, "_connect_to_grpc_json", autospec=True)
   def test_local_client_populates_backend_times(self, mock_connect):
     mock_func = mock.create_autospec(lambda x: "")
-    mock_func.return_value = '{"action_chunk": [0.1]}'
+    mock_func.return_value = json.dumps({
+        "action_chunk": [0.1],
+        "backendRequestTime": "2026-10-20T20:00:00.000000+00:00",
+        "backendResponseTime": "2026-10-20T20:00:00.350000+00:00",
+    })
     mock_connect.return_value = mock_func
 
     client = genai_robotics.Client(
@@ -272,14 +277,48 @@ class GenaiRoboticsTest(parameterized.TestCase):
         contents=[json.dumps(obs)],
     )
 
-    self.assertIsNotNone(response.backend_request_time)
-    self.assertIsNotNone(response.backend_response_time)
-    self.assertIsInstance(response.backend_request_time, str)
-    self.assertIsInstance(response.backend_response_time, str)
+    self.assertEqual(
+        response.backend_request_time,
+        "2026-10-20T20:00:00.000000+00:00",
+    )
+    self.assertEqual(
+        response.backend_response_time,
+        "2026-10-20T20:00:00.350000+00:00",
+    )
 
-    req_dt = datetime.datetime.fromisoformat(response.backend_request_time)
-    res_dt = datetime.datetime.fromisoformat(response.backend_response_time)
-    self.assertLessEqual(req_dt, res_dt)
+  @mock.patch.object(genai_robotics, "_connect_to_grpc_json", autospec=True)
+  def test_local_client_falls_back_when_backend_times_missing(
+      self, mock_connect
+  ):
+    mock_func = mock.create_autospec(lambda x: "")
+    mock_func.return_value = json.dumps({"action_chunk": [[0.1, 0.2]]})
+    mock_connect.return_value = mock_func
+
+    client = genai_robotics.Client(
+        robotics_api_connection=genai_robotics.constants.RoboticsApiConnectionType.LOCAL,
+        skip_version_check=True,
+    )
+    obs = {"task_instruction": "test_task_instruction"}
+    with self.assertLogs(level="WARNING") as logs:
+      first = client.models.generate_content(
+          model="test_model",
+          contents=[json.dumps(obs)],
+      )
+      second = client.models.generate_content(
+          model="test_model",
+          contents=[json.dumps(obs)],
+      )
+
+    self.assertLen(logs.output, 1)
+    self.assertIn("falling back to client-side timestamps", logs.output[0])
+    for resp in (first, second):
+      self.assertIsNotNone(resp.backend_request_time)
+      self.assertIsNotNone(resp.backend_response_time)
+      assert resp.backend_request_time is not None
+      assert resp.backend_response_time is not None
+      req_dt = datetime.datetime.fromisoformat(resp.backend_request_time)
+      res_dt = datetime.datetime.fromisoformat(resp.backend_response_time)
+      self.assertLessEqual(req_dt, res_dt)
 
   @parameterized.named_parameters(
       ("rate_limit_429", 429, "Rate limit exceeded"),
@@ -333,6 +372,84 @@ class GenaiRoboticsTest(parameterized.TestCase):
           model="test_model",
           contents=[json.dumps(obs)],
       )
+
+  @mock.patch.object(genai_robotics, "_connect_to_grpc_json", autospec=True)
+  def test_local_client_passes_timeout_to_grpc_query(self, mock_connect):
+    genai_robotics.Client(
+        robotics_api_connection=genai_robotics.constants.RoboticsApiConnectionType.LOCAL,
+        skip_version_check=True,
+        timeout=7,
+    )
+
+    self.assertEqual(mock_connect.call_args.kwargs["timeout"], 7)
+
+  @mock.patch.object(genai_robotics, "_check_server_compatibility")
+  @mock.patch.object(genai_robotics, "_connect_to_grpc_json", autospec=True)
+  def test_local_client_exposes_server_info(self, mock_connect, mock_compat):
+    mock_compat.return_value = {
+        "server_version": "2.1.0",
+        "supported_protocols": ["msgpack"],
+        "serving_id": "10.0.0.5:10100:my_serving_config",
+        "serving_config": "my_serving_config",
+        "checkpoint_path": "/checkpoints/step_1000",
+    }
+
+    client = genai_robotics.Client(
+        robotics_api_connection=genai_robotics.constants.RoboticsApiConnectionType.LOCAL,
+        grpc_url="grpc://10.0.0.5:10100",
+    )
+
+    self.assertEqual(client.server_info, mock_compat.return_value)
+    self.assertTrue(mock_connect.call_args.kwargs["use_msgpack"])
+
+  @mock.patch.object(genai_robotics, "_check_server_compatibility")
+  @mock.patch.object(genai_robotics, "_connect_to_grpc_json", autospec=True)
+  def test_local_client_server_info_is_empty_without_version_check(
+      self, mock_connect, mock_compat
+  ):
+    del mock_connect  # The query function is not used by this test.
+
+    client = genai_robotics.Client(
+        robotics_api_connection=genai_robotics.constants.RoboticsApiConnectionType.LOCAL,
+        skip_version_check=True,
+    )
+
+    self.assertEqual(client.server_info, {})
+    mock_compat.assert_not_called()
+
+  def test_cloud_client_server_info_is_empty(self):
+    FLAGS.api_key = "test_api_key"
+    with mock.patch("googleapiclient.discovery.build"):
+      client = genai_robotics.Client(
+          robotics_api_connection=genai_robotics.constants.RoboticsApiConnectionType.CLOUD,
+      )
+
+    self.assertEqual(client.server_info, {})
+
+  @parameterized.named_parameters(
+      dict(testcase_name="json", use_msgpack=False),
+      dict(testcase_name="msgpack", use_msgpack=True),
+  )
+  def test_grpc_query_applies_timeout_to_each_call(self, use_msgpack):
+    response = {"action_chunk": [[0.1]]}
+    mock_channel = mock.Mock()
+    mock_stub = mock_channel.unary_unary.return_value
+    mock_stub.return_value = (
+        msgpack.packb(response, use_bin_type=True)
+        if use_msgpack
+        else json.dumps(response).encode("utf-8")
+    )
+    query = genai_robotics._connect_to_grpc_json(
+        mock_channel,
+        "sample_actions_json_flat",
+        use_msgpack=use_msgpack,
+        timeout=2.5,
+    )
+
+    result = query({"task_instruction": "test_task"})
+
+    self.assertEqual(json.loads(result), response)
+    mock_stub.assert_called_once_with(mock.ANY, timeout=2.5)
 
   @parameterized.named_parameters(
       ("unimplemented", grpc.StatusCode.UNIMPLEMENTED),
@@ -431,6 +548,250 @@ class GenaiRoboticsTest(parameterized.TestCase):
           api_key="test_api_key",
           http_options=expected_http_options,
       )
+
+  def test_cloud_genai_sets_timeout_on_http_options(self):
+    with mock.patch("google.genai.Client") as mock_genai_client:
+      genai_robotics.Client(
+          robotics_api_connection=genai_robotics.constants.RoboticsApiConnectionType.CLOUD_GENAI,
+          api_key="test_api_key",
+          timeout=600,
+      )
+      mock_genai_client.assert_called_once_with(
+          api_key="test_api_key",
+          http_options=types.HttpOptions(timeout=600000),
+      )
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="default_base_url",
+          base_url=None,
+          tls_verify=True,
+          expect_ssl=False,
+      ),
+      dict(
+          testcase_name="custom_base_url_self_signed_tls",
+          base_url="https://localhost:8301",
+          tls_verify=False,
+          expect_ssl=True,
+      ),
+  )
+  def test_build_genai_http_options(self, base_url, tls_verify, expect_ssl):
+    opts = genai_robotics.build_genai_http_options(
+        base_url=base_url,
+        tls_verify=tls_verify,
+    )
+    self.assertEqual(opts.base_url, base_url)
+    if expect_ssl:
+      self.assertIsNotNone(opts.async_client_args)
+      self.assertIn("ssl", opts.async_client_args)
+    else:
+      self.assertFalse(opts.async_client_args)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="default_base_url",
+          serve_id="models/gemini-robotics",
+          genai_base_url=None,
+          tls_verify=True,
+      ),
+      dict(
+          testcase_name="custom_base_url",
+          serve_id="models/gemini-robotics",
+          genai_base_url="https://localhost:8301",
+          tls_verify=False,
+      ),
+  )
+  def test_genai_live_bidi_session(self, serve_id, genai_base_url, tls_verify):
+    action_json = json.dumps({"action_chunk": [[1.0, 2.0], [3.0, 4.0]]})
+    server_msg = types.LiveServerMessage(
+        server_content=types.LiveServerContent(
+            model_turn=types.Content(parts=[types.Part(text=action_json)]),
+            turn_complete=True,
+        )
+    )
+
+    class FakeLiveSession:
+
+      def __init__(self):
+        self.sent_turns = []
+
+      async def send_client_content(self, *, turns, turn_complete):
+        self.sent_turns.append((turns, turn_complete))
+
+      async def receive(self):
+        yield server_msg
+
+    class FakeAsyncContextManager:
+
+      def __init__(self, session):
+        self._session = session
+
+      async def __aenter__(self):
+        return self._session
+
+      async def __aexit__(self, exc_type, exc, tb):
+        return None
+
+    fake_live_session = FakeLiveSession()
+    mock_genai_client = mock.MagicMock()
+    mock_genai_client.aio.live.connect.return_value = FakeAsyncContextManager(
+        fake_live_session
+    )
+
+    with mock.patch("google.genai.Client", return_value=mock_genai_client):
+      session = genai_robotics.GenaiLiveBidiSession.create(
+          model_id=serve_id,
+          api_key="test_live_key",
+          timeout=10.0,
+          genai_base_url=genai_base_url,
+          genai_tls_verify=tls_verify,
+      )
+      self.assertIsInstance(session, genai_robotics.GenaiLiveBidiSession)
+      session.start()
+      self.assertTrue(session.is_active)
+      self.assertFalse(session.is_closed)
+
+      req_id = session.send_observation(
+          [types.Part(text=json.dumps({"task_instruction": "pick"}))]
+      )
+      resp = session.get_response(req_id, timeout=5.0)
+      self.assertTrue(resp.final_chunk)
+      self.assertEqual(resp.output_bytes.decode("utf-8"), action_json)
+      self.assertIsNotNone(session.last_backend_request_time)
+      self.assertIsNotNone(session.last_backend_response_time)
+
+      session.close()
+      self.assertTrue(session.is_closed)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="default_base_url",
+          serve_id="models/gemini-robotics",
+          genai_base_url=None,
+      ),
+      dict(
+          testcase_name="custom_base_url",
+          serve_id="models/gemini-robotics",
+          genai_base_url="https://localhost:8301",
+      ),
+  )
+  def test_client_cloud_genai_live_unary_over_bidi(
+      self, serve_id, genai_base_url
+  ):
+    action_json = json.dumps({"action_chunk": [[0.5, -0.5]]}).encode("utf-8")
+    mock_live_session = mock.MagicMock(spec=genai_robotics.GenaiLiveBidiSession)
+    mock_live_session.is_active = True
+    mock_live_session._model_id = serve_id
+    mock_live_session.send_observation.side_effect = [1, 2]
+    mock_live_session.get_response.return_value = (
+        genai_robotics.GenaiLiveResponse(
+            output_bytes=action_json,
+            final_chunk=True,
+            backend_request_time=datetime.datetime(
+                2026, 5, 15, 1, 0, 0, tzinfo=datetime.timezone.utc
+            ),
+            backend_response_time=datetime.datetime(
+                2026, 5, 15, 1, 0, 1, tzinfo=datetime.timezone.utc
+            ),
+        )
+    )
+
+    with mock.patch.object(
+        genai_robotics.GenaiLiveBidiSession,
+        "create",
+        return_value=mock_live_session,
+    ) as mock_create:
+      conn_type = (
+          genai_robotics.constants.RoboticsApiConnectionType.CLOUD_GENAI_LIVE
+      )
+      client = genai_robotics.Client(
+          robotics_api_connection=conn_type,
+          api_key="test_live_key",
+          genai_base_url=genai_base_url,
+          timeout=15,
+      )
+      img = np.zeros((8, 8, 3), dtype=np.uint8)
+      obs_json = json.dumps({"images/cam": 0, "task": "reach"})
+
+      resp1 = client.models.generate_content(
+          model=serve_id, contents=[img, obs_json]
+      )
+      resp2 = client.models.generate_content(
+          model=serve_id, contents=[img, obs_json]
+      )
+
+      # Persistent session is created and started once across unary calls.
+      mock_create.assert_called_once()
+      mock_live_session.start.assert_called_once()
+      self.assertEqual(mock_live_session.send_observation.call_count, 2)
+      self.assertEqual(json.loads(resp1.text), {"action_chunk": [[0.5, -0.5]]})
+      self.assertEqual(json.loads(resp2.text), {"action_chunk": [[0.5, -0.5]]})
+
+      client.close()
+      mock_live_session.close.assert_called_once()
+
+  def test_cloud_refresh_connection_closes_pooled_connections(self):
+    with mock.patch("googleapiclient.discovery.build") as mock_build:
+      mock_service = mock.Mock()
+      mock_http = mock.Mock()
+      conn_1 = mock.Mock()
+      conn_2 = mock.Mock()
+      mock_http.connections = {"https:a": conn_1, "https:b": conn_2}
+      mock_service._http = mock_http
+      mock_build.return_value = mock_service
+      FLAGS.api_key = "test_api_key"
+
+      client = genai_robotics.Client(
+          robotics_api_connection=genai_robotics.constants.RoboticsApiConnectionType.CLOUD,
+      )
+      client.refresh_connection()
+
+      conn_1.close.assert_called_once()
+      conn_2.close.assert_called_once()
+      self.assertEqual(mock_http.connections, {})
+      # Credentials and certificates must be left untouched.
+      mock_http.close.assert_not_called()
+      mock_http.clear_credentials.assert_not_called()
+
+  def test_update_robotics_content_to_genai_format_compressed_bytes_and_object_dtype(
+      self,
+  ):
+    jpeg_bytes = tf.io.encode_jpeg(np.zeros((8, 8, 3), dtype=np.uint8)).numpy()
+    png_bytes = b"\x89PNG\r\n\x1a\nmock_png_payload"
+    object_warmup_image = np.zeros((8, 8, 3), dtype=object)
+    object_scalar_bytes = np.array(jpeg_bytes, dtype=object)
+
+    raw_contents: list[Any] = [
+        jpeg_bytes,
+        png_bytes,
+        object_warmup_image,
+        object_scalar_bytes,
+        '{"task_instruction": "pick"}',
+    ]
+    updated: Any = genai_robotics.update_robotics_content_to_genai_format(
+        raw_contents
+    )
+
+    self.assertLen(updated, 5)
+    p0, p1, p2, p3, text_part = updated
+    assert p0.inline_data is not None and p0.inline_data.data is not None
+    assert p1.inline_data is not None and p1.inline_data.data is not None
+    assert p2.inline_data is not None and p2.inline_data.data is not None
+    assert p3.inline_data is not None and p3.inline_data.data is not None
+
+    self.assertEqual(p0.inline_data.mime_type, "image/jpeg")
+    self.assertEqual(p0.inline_data.data, jpeg_bytes)
+
+    self.assertEqual(p1.inline_data.mime_type, "image/png")
+    self.assertEqual(p1.inline_data.data, png_bytes)
+
+    self.assertEqual(p2.inline_data.mime_type, "image/jpeg")
+    self.assertTrue(p2.inline_data.data.startswith(b"\xff\xd8\xff"))
+
+    self.assertEqual(p3.inline_data.mime_type, "image/jpeg")
+    self.assertEqual(p3.inline_data.data, jpeg_bytes)
+
+    self.assertEqual(text_part, '{"task_instruction": "pick"}')
 
 
 if __name__ == "__main__":

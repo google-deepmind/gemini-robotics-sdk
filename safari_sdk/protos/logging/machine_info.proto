@@ -241,6 +241,14 @@ message MachineInfo {
     optional string guid = 3;
     repeated string vendors = 4;
     repeated string firmware_quirks = 5;
+    optional string grub_hash = 6;
+    repeated string grub_sig = 7;
+  }
+
+  message OsInfo {
+    optional string flavor = 1;
+    optional string image_id = 2;
+    optional string iso = 3;
   }
 
   optional LinuxInfo linux = 1;
@@ -257,4 +265,5 @@ message MachineInfo {
   optional InputInfo input = 12;
   optional DiskKeyBackupInfo disk_key_backup = 13;
   optional SecureBootInfo secure_boot = 14;
+  optional OsInfo os_info = 15;
 }

@@ -14,7 +14,9 @@
 
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -24,13 +26,14 @@
 #include <absl/status/statusor.h>
 #include <absl/strings/str_cat.h>
 #include <absl/strings/string_view.h>
+#include <absl/time/time.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
-#include <pybind11_abseil/absl_casters.h>
-#include <pybind11_abseil/status_casters.h>
 #include <pybind11_protobuf/native_proto_caster.h>
 #include "safari_sdk/logging/cc/episode_data.h"
+#include "safari_sdk/logging/cc/mcap_write_op.h"
+#include "safari_sdk/logging/cc/stream_log_writer.h"
 #include "safari_sdk/logging/cc/thread_pool_log_writer.h"
 #include "safari_sdk/protos/logging/metadata.pb.h"
 
@@ -40,6 +43,20 @@ constexpr int kTimestampsNumpyArrayDimensions = 1;
 
 // All data should at least have the time dimension.
 constexpr int kMinNumpyArrayDimensions = 1;
+
+void ThrowIfError(const absl::Status& status) {
+  if (!status.ok()) {
+    throw std::runtime_error(status.ToString());
+  }
+}
+
+template <typename T>
+T ValueOrThrow(absl::StatusOr<T> status_or) {
+  if (!status_or.ok()) {
+    throw std::runtime_error(status_or.status().ToString());
+  }
+  return *std::move(status_or);
+}
 
 // Wrapper class that stores the pybind11 reference to the underlying Python
 // dictionary. This keeps the object alive while we need to process it.
@@ -69,6 +86,86 @@ class PythonEpisodeDataPayload : public EpisodeDataPayloadInterface {
   pybind11::dict payload_;
 };
 
+// Helper class for the C++ StreamLogWriter class exposed to Python.
+class StreamLogWriterHelper {
+ public:
+  static std::unique_ptr<StreamLogWriter> CreateStreamLogWriter(
+      StreamLogWriterConfig config) {
+    return ValueOrThrow(StreamLogWriter::Create(std::move(config)));
+  }
+
+  static void StartFile(StreamLogWriter* self,
+                        std::string_view output_file_prefix,
+                        int64_t start_nsec) {
+    absl::Status status;
+    {
+      pybind11::gil_scoped_release release;
+      status = self->StartFile(output_file_prefix, start_nsec);
+    }
+    ThrowIfError(status);
+  }
+
+  static void RegisterChannel(StreamLogWriter* self, std::string_view topic,
+                              std::string_view schema_name,
+                              pybind11::bytes serialized_descriptor_set) {
+    char* buffer = nullptr;
+    Py_ssize_t length = 0;
+    if (PyBytes_AsStringAndSize(serialized_descriptor_set.ptr(), &buffer,
+                                &length) != 0) {
+      ThrowIfError(absl::InvalidArgumentError(
+          "Failed to extract serialized_descriptor_set bytes."));
+    }
+    absl::string_view desc_view(buffer, static_cast<size_t>(length));
+    absl::Status status;
+    {
+      pybind11::gil_scoped_release release;
+      status = self->RegisterChannel(topic, schema_name, desc_view);
+    }
+    ThrowIfError(status);
+  }
+
+  static void WriteSerializedMessage(StreamLogWriter* self,
+                                     std::string_view topic,
+                                     pybind11::bytes serialized_message,
+                                     int64_t publish_time_ns,
+                                     int64_t log_time_ns) {
+    char* buffer = nullptr;
+    Py_ssize_t length = 0;
+    if (PyBytes_AsStringAndSize(serialized_message.ptr(), &buffer, &length) !=
+        0) {
+      ThrowIfError(absl::InvalidArgumentError(
+          "Failed to extract serialized_message bytes."));
+    }
+    std::string payload(buffer, static_cast<size_t>(length));
+    absl::Status status;
+    if (self->max_queue_size() > 0) {
+      pybind11::gil_scoped_release release;
+      status = self->WriteSerializedMessage(topic, std::move(payload),
+                                            publish_time_ns, log_time_ns);
+    } else {
+      status = self->WriteSerializedMessage(topic, std::move(payload),
+                                            publish_time_ns, log_time_ns);
+    }
+    ThrowIfError(status);
+  }
+
+  static void StopAndFinalizeFile(StreamLogWriter* self, int64_t stop_nsec,
+                                  double timeout_seconds) {
+    absl::Status status;
+    {
+      pybind11::gil_scoped_release release;
+      status =
+          self->StopAndFinalizeFile(stop_nsec, absl::Seconds(timeout_seconds));
+    }
+    ThrowIfError(status);
+  }
+
+  static void InjectWorkerErrorForTesting(StreamLogWriter* self,
+                                          std::string_view message) {
+    self->InjectWorkerErrorForTesting(absl::InternalError(message));
+  }
+};
+
 // Helper class for the C++ ThreadPoolLogWriter class, that is exposed to Python
 // through pybind11.
 class LogWriterHelper {
@@ -88,35 +185,31 @@ class LogWriterHelper {
     return std::move(*log_writer);
   }
 
-  static absl::Status FinalizeEpisode(ThreadPoolLogWriter* this_,
-                                      absl::string_view episode_uuid) {
-    return this_->FinalizeEpisode(episode_uuid);
+  static void FinalizeEpisode(ThreadPoolLogWriter* this_,
+                              std::string_view episode_uuid) {
+    ThrowIfError(this_->FinalizeEpisode(episode_uuid));
   }
 
   // Enqueues episode data to the ThreadPoolLogWriter.
-  static absl::Status EnqueueEpisodeData(ThreadPoolLogWriter* this_,
-                                         pybind11::dict payload,
-                                         pybind11::array_t<int64_t> timestamps,
-                                         EnqueueMcapFileOptions options) {
+  static void EnqueueEpisodeData(ThreadPoolLogWriter* this_,
+                                 pybind11::dict payload,
+                                 pybind11::array_t<int64_t> timestamps,
+                                 EnqueueMcapFileOptions options) {
     auto payload_interface =
         std::make_unique<PythonEpisodeDataPayload>(payload);
 
     auto episode_data =
         CreateEpisodeData(std::move(payload_interface), timestamps);
 
-    if (!episode_data.ok()) {
-      return episode_data.status();
-    }
+    ThrowIfError(episode_data.status());
     this_->EnqueueEpisodeData(std::move(*episode_data), std::move(options));
-    return absl::OkStatus();
   }
 
   // Enqueues Session proto to the ThreadPoolLogWriter.
-  static absl::Status EnqueueSessionData(
-      ThreadPoolLogWriter* this_, safari_sdk::protos::logging::Session session,
-      EnqueueMcapFileOptions options) {
+  static void EnqueueSessionData(ThreadPoolLogWriter* this_,
+                                 safari_sdk::protos::logging::Session session,
+                                 EnqueueMcapFileOptions options) {
     this_->EnqueueSessionData(std::move(session), std::move(options));
-    return absl::OkStatus();
   }
 
   // Starts the ThreadPoolLogWriter.
@@ -126,6 +219,17 @@ class LogWriterHelper {
   // Stops the ThreadPoolLogWriter.
   // Not thread safe.
   static void Stop(ThreadPoolLogWriter* this_) { this_->Stop(); }
+
+  // Blocks until all data enqueued so far has been written to the open MCAP
+  // file handles, without closing them.
+  static void Flush(ThreadPoolLogWriter* this_) { this_->Flush(); }
+
+  // Blocks until all data enqueued so far for the episode has been written,
+  // then returns the number of shards of its open file handle (0 if none).
+  static int64_t GetNumShards(ThreadPoolLogWriter* this_,
+                              std::string_view episode_uuid) {
+    return this_->GetNumShards(episode_uuid);
+  }
 
  private:
   static absl::StatusOr<std::unique_ptr<EpisodeData>> CreateEpisodeData(
@@ -357,20 +461,28 @@ class LogWriterHelper {
 
 namespace {
 PYBIND11_MODULE(log_writer, m) {
-  ::pybind11::google::ImportStatusModule();
   // Configuration for Mcap files.
   pybind11::class_<McapFileConfig>(m, "McapFileConfig")
       .def(pybind11::init<std::string, std::string, std::string, std::string,
-                          int64_t>(),
+                          int64_t, uint64_t, bool, std::vector<std::string>>(),
            pybind11::arg("output_dir"), pybind11::arg("filename_prefix"),
            pybind11::arg("file_metadata_topic"), pybind11::arg("agent_id"),
-           pybind11::arg("file_shard_size_limit_bytes"))
+           pybind11::arg("file_shard_size_limit_bytes"),
+           pybind11::arg("mcap_chunk_size_bytes") = kDefaultMcapChunkSizeBytes,
+           pybind11::arg("use_hyphen_shard_naming") = false,
+           pybind11::arg("initial_topics") = std::vector<std::string>{})
       .def_readwrite("output_dir", &McapFileConfig::output_dir)
+      .def_readwrite("filename_prefix", &McapFileConfig::filename_prefix)
       .def_readwrite("file_metadata_topic",
                      &McapFileConfig::file_metadata_topic)
       .def_readwrite("agent_id", &McapFileConfig::agent_id)
       .def_readwrite("file_shard_size_limit_bytes",
-                     &McapFileConfig::file_shard_size_limit_bytes);
+                     &McapFileConfig::file_shard_size_limit_bytes)
+      .def_readwrite("mcap_chunk_size_bytes",
+                     &McapFileConfig::mcap_chunk_size_bytes)
+      .def_readwrite("use_hyphen_shard_naming",
+                     &McapFileConfig::use_hyphen_shard_naming)
+      .def_readwrite("initial_topics", &McapFileConfig::initial_topics);
   // Configuration for the ThreadPoolLogWriter.
   pybind11::class_<ThreadPoolLogWriterConfig>(m, "ThreadPoolLogWriterConfig")
       .def(pybind11::init<int64_t, std::vector<std::string>, McapFileConfig>(),
@@ -383,9 +495,20 @@ PYBIND11_MODULE(log_writer, m) {
                      &ThreadPoolLogWriterConfig::image_observation_keys)
       .def_readwrite("mcap_file_config",
                      &ThreadPoolLogWriterConfig::mcap_file_config);
+  // Configuration for the StreamLogWriter.
+  pybind11::class_<StreamLogWriterConfig>(m, "StreamLogWriterConfig")
+      .def(pybind11::init<McapFileConfig, int64_t>(),
+           pybind11::arg("mcap_file_config"),
+           pybind11::arg("max_queue_size") = 0)
+      .def_readwrite("mcap_file_config",
+                     &StreamLogWriterConfig::mcap_file_config)
+      .def_readwrite("max_queue_size", &StreamLogWriterConfig::max_queue_size);
   // Factory method for creating a LogWriter.
   m.def("create_log_writer", &LogWriterHelper::CreateLogWriter,
         pybind11::arg("config"));
+  // Factory method for creating a StreamLogWriter.
+  m.def("create_stream_log_writer",
+        &StreamLogWriterHelper::CreateStreamLogWriter, pybind11::arg("config"));
   pybind11::class_<ThreadPoolLogWriter>(m, "LogWriter")
       // Once the python dictionary is passed to enqueue_episode_data(),
       // reassign it. Don't call clear() as this will have undefined behaviour.
@@ -401,8 +524,36 @@ PYBIND11_MODULE(log_writer, m) {
       .def("stop", &LogWriterHelper::Stop,
            pybind11::call_guard<pybind11::gil_scoped_release>())
       .def("start", &LogWriterHelper::Start)
+      // flush and get_num_shards release the GIL while they wait for the
+      // worker threads, which may need the GIL to destroy
+      // PythonEpisodeDataPayload objects.
+      .def("flush", &LogWriterHelper::Flush,
+           pybind11::call_guard<pybind11::gil_scoped_release>())
+      .def("get_num_shards", &LogWriterHelper::GetNumShards,
+           pybind11::arg("episode_uuid"),
+           pybind11::call_guard<pybind11::gil_scoped_release>())
       .def("finalize_episode", &LogWriterHelper::FinalizeEpisode,
            pybind11::arg("episode_uuid"));
+  pybind11::class_<StreamLogWriter>(m, "StreamLogWriter")
+      .def("start_file", &StreamLogWriterHelper::StartFile,
+           pybind11::arg("output_file_prefix"), pybind11::arg("start_nsec"))
+      .def("register_channel", &StreamLogWriterHelper::RegisterChannel,
+           pybind11::arg("topic"), pybind11::arg("schema_name"),
+           pybind11::arg("serialized_descriptor_set"))
+      .def("write_serialized_message",
+           &StreamLogWriterHelper::WriteSerializedMessage,
+           pybind11::arg("topic"), pybind11::arg("serialized_message"),
+           pybind11::arg("publish_time_ns"), pybind11::arg("log_time_ns"))
+      .def("stop_and_finalize_file",
+           &StreamLogWriterHelper::StopAndFinalizeFile,
+           pybind11::arg("stop_nsec"), pybind11::arg("timeout_seconds") = 120.0)
+      .def("queue_size", &StreamLogWriter::QueueSize)
+      .def("has_active_file_handle", &StreamLogWriter::HasActiveFileHandle)
+      .def_property_readonly("mcap_chunk_size_bytes",
+                             &StreamLogWriter::mcap_chunk_size_bytes)
+      .def("inject_worker_error_for_testing",
+           &StreamLogWriterHelper::InjectWorkerErrorForTesting,
+           pybind11::arg("message"));
   // Class for passing metadata to the EnqueueEpisodeData and EnqueueSessionData
   // methods.
   pybind11::class_<EnqueueMcapFileOptions>(m, "EnqueueMcapFileOptions")

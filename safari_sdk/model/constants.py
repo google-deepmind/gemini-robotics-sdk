@@ -23,6 +23,7 @@ class RoboticsApiConnectionType(enum.Enum):
   CLOUD = "cloud"  # Connects to a Google Cloud-based server.
   LOCAL = "local"  # Connects to a local server.
   CLOUD_GENAI = "cloud_genai"  # Connects via GenAI API.
+  CLOUD_GENAI_LIVE = "cloud_genai_live"  # Connects via GenAI Live API.
 
 
 class InferenceMode(enum.Enum):
@@ -48,6 +49,9 @@ RNG_KEY_RESPONSE_KEY = "rng_key"
 
 RNG_KEY_ENCODED_OBS_KEY = "rng_key"
 
+# Default JPEG compression quality (0-100) for encoding image observations.
+DEFAULT_JPEG_QUALITY = 95
+
 # The SAX custom method the bidirectional streaming backend exposes. It is the
 # only method `ModelServing.CmCustomBidi` accepts, so it is the default for
 # every bidi client; the unary path keeps using `sample_actions_json_flat`.
@@ -55,4 +59,3 @@ SAMPLE_ACTIONS_STREAM_METHOD_NAME = "sample_actions_stream"
 
 # DSCP 32 corresponds to CS4 (Class Selector 4) for high-priority QoS traffic.
 DEFAULT_INFERENCE_DSCP = 32
-

@@ -19,13 +19,14 @@ from unittest import mock
 
 from google.protobuf import struct_pb2
 from absl.testing import absltest
+from absl.testing import parameterized
 from safari_sdk.logging.python import base_logger
 from safari_sdk.logging.python import constants
 from safari_sdk.protos import label_pb2
 from safari_sdk.protos.logging import constants_pb2
 
 
-class BaseLoggerTest(absltest.TestCase):
+class BaseLoggerTest(parameterized.TestCase):
 
   def setUp(self):
     super().setUp()
@@ -34,30 +35,41 @@ class BaseLoggerTest(absltest.TestCase):
     self.required_topics = {'/sensor/cam0'}
     self.optional_topics = {'/sensor/imu'}
 
-  def test_constructor_duplicate_topics_raises_value_error(self):
+  @parameterized.named_parameters(('cpp', True), ('python', False))
+  def test_constructor_duplicate_topics_raises_value_error(
+      self, use_cc_extension
+  ):
     with self.assertRaisesRegex(ValueError, 'must not have common elements'):
       base_logger.BaseLogger(
           agent_id=self.agent_id,
           output_directory=self.output_dir,
           required_topics={'/sensor/cam0'},
           optional_topics={'/sensor/cam0'},
+          use_cc_extension=use_cc_extension,
       )
 
-  def test_constructor_reserved_topic_raises_value_error(self):
+  @parameterized.named_parameters(('cpp', True), ('python', False))
+  def test_constructor_reserved_topic_raises_value_error(
+      self, use_cc_extension
+  ):
     with self.assertRaisesRegex(ValueError, 'reserved'):
       base_logger.BaseLogger(
           agent_id=self.agent_id,
           output_directory=self.output_dir,
           required_topics={constants.SESSION_TOPIC_NAME},
+          use_cc_extension=use_cc_extension,
       )
 
-  def test_state_machine_session_lifecycle(self):
+  @parameterized.named_parameters(('cpp', True), ('python', False))
+  def test_state_machine_session_lifecycle(self, use_cc_extension):
     logger = base_logger.BaseLogger(
         agent_id=self.agent_id,
         output_directory=self.output_dir,
         required_topics=self.required_topics,
         optional_topics=self.optional_topics,
+        use_cc_extension=use_cc_extension,
     )
+    self.assertEqual(logger.uses_cc_extension, use_cc_extension)
     self.assertFalse(logger.is_session_started())
     self.assertFalse(logger.is_recording())
 
@@ -86,11 +98,13 @@ class BaseLoggerTest(absltest.TestCase):
     with self.assertRaisesRegex(ValueError, 'Session is not started'):
       logger.stop_session(stop_nsec=2100)
 
-  def test_outside_session_logging_lifecycle(self):
+  @parameterized.named_parameters(('cpp', True), ('python', False))
+  def test_outside_session_logging_lifecycle(self, use_cc_extension):
     logger = base_logger.BaseLogger(
         agent_id=self.agent_id,
         output_directory=self.output_dir,
         required_topics=self.required_topics,
+        use_cc_extension=use_cc_extension,
     )
     self.assertFalse(logger.is_logging_outside_session())
 
@@ -110,11 +124,13 @@ class BaseLoggerTest(absltest.TestCase):
     self.assertFalse(logger.is_logging_outside_session())
     self.assertFalse(logger.is_recording())
 
-  def test_write_proto_message_queue_and_worker(self):
+  @parameterized.named_parameters(('cpp', True), ('python', False))
+  def test_write_proto_message_queue_and_worker(self, use_cc_extension):
     logger = base_logger.BaseLogger(
         agent_id=self.agent_id,
         output_directory=self.output_dir,
         required_topics=self.required_topics,
+        use_cc_extension=use_cc_extension,
     )
     fake_msg = label_pb2.LabelMessage(key='test')
 
@@ -122,54 +138,58 @@ class BaseLoggerTest(absltest.TestCase):
     logger.write_proto_message(
         topic='/sensor/cam0', message=fake_msg, publish_time_nsec=1000
     )
-    self.assertTrue(logger._message_queue.empty())
+    self.assertEqual(logger.pending_messages(), 0)
 
     logger.start_session(start_nsec=1000, task_id='task_1')
     logger.write_proto_message(
         topic='/sensor/cam0', message=fake_msg, publish_time_nsec=1050
     )
     logger.stop_session(stop_nsec=2000)
-    self.assertTrue(logger._message_queue.empty())
+    self.assertEqual(logger.pending_messages(), 0)
 
-  def test_add_session_label(self):
+  @parameterized.named_parameters(('cpp', True), ('python', False))
+  def test_add_session_label(self, use_cc_extension):
     logger = base_logger.BaseLogger(
         agent_id=self.agent_id,
         output_directory=self.output_dir,
         required_topics=self.required_topics,
+        use_cc_extension=use_cc_extension,
     )
     with self.assertRaisesRegex(ValueError, 'add_session_label is called'):
       logger.add_session_label(label_pb2.LabelMessage())
 
     logger.start_session(start_nsec=1000, task_id='task_1')
     logger.add_session_label(label_pb2.LabelMessage())
-    self.assertLen(logger._session.labels, 1)
+    assert logger.session is not None
+    self.assertLen(logger.session.labels, 1)
     logger.stop_session(stop_nsec=2000)
 
-  def test_worker_exception_propagation(self):
+  @parameterized.named_parameters(('cpp', True), ('python', False))
+  def test_worker_exception_propagation(self, use_cc_extension):
     logger = base_logger.BaseLogger(
         agent_id=self.agent_id,
         output_directory=self.output_dir,
         required_topics=self.required_topics,
+        use_cc_extension=use_cc_extension,
     )
     logger.start_session(start_nsec=1000, task_id='task_1')
 
-    # Force file_handler to raise Exception
-    logger._file_handler.write_message = mock.Mock(
-        side_effect=ValueError('Write failure')
-    )
-
     fake_msg = label_pb2.LabelMessage(key='test')
-    logger.write_proto_message(
-        topic='/sensor/cam0', message=fake_msg, publish_time_nsec=1050
-    )
-
-    # Give worker thread time to process message and catch exception
-    time.sleep(0.1)
+    if use_cc_extension:
+      logger._impl._cpp_writer.inject_worker_error_for_testing('Write failure')
+    else:
+      # Force file_handler to raise Exception
+      logger._impl._file_handler.write_message = mock.Mock(
+          side_effect=ValueError('Write failure')
+      )
+      logger.write_proto_message(
+          topic='/sensor/cam0', message=fake_msg, publish_time_nsec=1050
+      )
+      # Give worker thread time to process message and catch exception
+      time.sleep(0.1)
 
     # Subsequent write_proto_message should raise RuntimeError
-    with self.assertRaisesRegex(
-        RuntimeError, 'Log writer thread has failed'
-    ):
+    with self.assertRaisesRegex(RuntimeError, 'Log writer thread has failed'):
       logger.write_proto_message(
           topic='/sensor/cam0', message=fake_msg, publish_time_nsec=1100
       )
@@ -178,34 +198,43 @@ class BaseLoggerTest(absltest.TestCase):
     with self.assertRaisesRegex(RuntimeError, 'Log writer thread failed'):
       logger.stop_session(stop_nsec=2000)
 
-  def test_worker_thread_timeout_guard(self):
+  @parameterized.named_parameters(('cpp', True), ('python', False))
+  def test_worker_thread_timeout_guard(self, use_cc_extension):
     logger = base_logger.BaseLogger(
         agent_id=self.agent_id,
         output_directory=self.output_dir,
         required_topics=self.required_topics,
+        use_cc_extension=use_cc_extension,
     )
     logger.start_session(start_nsec=1000, task_id='task_1')
 
-    # Stop and join the real background thread first so it isn't orphaned
-    real_thread = logger._log_writer_thread
-    logger._message_queue.put(base_logger._SENTINEL)
-    real_thread.join()
+    if use_cc_extension:
+      logger._impl._cpp_writer.inject_worker_error_for_testing(
+          'Failed to stop log writer thread within 2m.'
+      )
+    else:
+      # Stop and join the real background thread first so it isn't orphaned
+      real_thread = logger._impl._log_writer_thread
+      logger._impl._message_queue.put(base_logger._SENTINEL)
+      real_thread.join()
 
-    # Mock the thread join to simulate a hung thread that stays alive
-    mock_thread = mock.Mock()
-    mock_thread.is_alive.return_value = True
-    logger._log_writer_thread = mock_thread
+      # Mock the thread join to simulate a hung thread that stays alive
+      mock_thread = mock.Mock()
+      mock_thread.is_alive.return_value = True
+      logger._impl._log_writer_thread = mock_thread
 
     with self.assertRaisesRegex(
         RuntimeError, 'Failed to stop log writer thread within 2 minutes'
     ):
       logger.stop_session(stop_nsec=2000)
 
-  def test_add_setup_config_before_start_raises_error(self):
+  @parameterized.named_parameters(('cpp', True), ('python', False))
+  def test_add_setup_config_before_start_raises_error(self, use_cc_extension):
     logger = base_logger.BaseLogger(
         agent_id=self.agent_id,
         output_directory=self.output_dir,
         required_topics=self.required_topics,
+        use_cc_extension=use_cc_extension,
     )
     config = struct_pb2.Value(string_value='value1')
     with self.assertRaisesRegex(
@@ -214,11 +243,13 @@ class BaseLoggerTest(absltest.TestCase):
     ):
       logger.add_setup_config('config1', config)
 
-  def test_add_setup_config(self):
+  @parameterized.named_parameters(('cpp', True), ('python', False))
+  def test_add_setup_config(self, use_cc_extension):
     logger = base_logger.BaseLogger(
         agent_id=self.agent_id,
         output_directory=self.output_dir,
         required_topics=self.required_topics,
+        use_cc_extension=use_cc_extension,
     )
     logger.start_session(
         start_nsec=1000, task_id='task_123', output_file_prefix='test_pref'
@@ -227,16 +258,19 @@ class BaseLoggerTest(absltest.TestCase):
     config2 = struct_pb2.Value(string_value='value2')
     logger.add_setup_config('config1', config1)
     logger.add_setup_config('config2', config2)
-    self.assertLen(logger._session.setup_configs, 2)
-    self.assertEqual(logger._session.setup_configs['config1'], config1)
-    self.assertEqual(logger._session.setup_configs['config2'], config2)
+    assert logger.session is not None
+    self.assertLen(logger.session.setup_configs, 2)
+    self.assertEqual(logger.session.setup_configs['config1'], config1)
+    self.assertEqual(logger.session.setup_configs['config2'], config2)
     logger.stop_session(stop_nsec=2000)
 
-  def test_add_setup_config_overwrites_existing_config(self):
+  @parameterized.named_parameters(('cpp', True), ('python', False))
+  def test_add_setup_config_overwrites_existing_config(self, use_cc_extension):
     logger = base_logger.BaseLogger(
         agent_id=self.agent_id,
         output_directory=self.output_dir,
         required_topics=self.required_topics,
+        use_cc_extension=use_cc_extension,
     )
     logger.start_session(
         start_nsec=1000, task_id='task_123', output_file_prefix='test_pref'
@@ -245,15 +279,18 @@ class BaseLoggerTest(absltest.TestCase):
     config2 = struct_pb2.Value(string_value='value2')
     logger.add_setup_config('config1', config1)
     logger.add_setup_config('config1', config2)
-    self.assertLen(logger._session.setup_configs, 1)
-    self.assertEqual(logger._session.setup_configs['config1'], config2)
+    assert logger.session is not None
+    self.assertLen(logger.session.setup_configs, 1)
+    self.assertEqual(logger.session.setup_configs['config1'], config2)
     logger.stop_session(stop_nsec=2000)
 
-  def test_add_setup_config_with_enum_config_id(self):
+  @parameterized.named_parameters(('cpp', True), ('python', False))
+  def test_add_setup_config_with_enum_config_id(self, use_cc_extension):
     logger = base_logger.BaseLogger(
         agent_id=self.agent_id,
         output_directory=self.output_dir,
         required_topics=self.required_topics,
+        use_cc_extension=use_cc_extension,
     )
     logger.start_session(
         start_nsec=1000, task_id='task_123', output_file_prefix='test_pref'
@@ -265,9 +302,10 @@ class BaseLoggerTest(absltest.TestCase):
         ),
         config,
     )
-    self.assertLen(logger._session.setup_configs, 1)
+    assert logger.session is not None
+    self.assertLen(logger.session.setup_configs, 1)
     self.assertEqual(
-        logger._session.setup_configs[
+        logger.session.setup_configs[
             constants_pb2.SetupConfig.Name(
                 constants_pb2.SetupConfig.SETUP_CONFIG_EXTERNAL_CAMERA_NAMES
             )
@@ -276,16 +314,24 @@ class BaseLoggerTest(absltest.TestCase):
     )
     logger.stop_session(stop_nsec=2000)
 
-  def test_mcap_chunk_size_bytes_default_and_override(self):
+  @parameterized.named_parameters(('cpp', True), ('python', False))
+  def test_mcap_chunk_size_bytes_default_and_override(self, use_cc_extension):
     default_logger = base_logger.BaseLogger(
         agent_id=self.agent_id,
         output_directory=self.output_dir,
         required_topics=self.required_topics,
+        use_cc_extension=use_cc_extension,
     )
-    self.assertEqual(
-        default_logger._file_handler._mcap_chunk_size_bytes,
-        constants.DEFAULT_MCAP_CHUNK_SIZE_BYTES,
-    )
+    if use_cc_extension:
+      self.assertEqual(
+          default_logger._impl._cpp_writer.mcap_chunk_size_bytes,
+          constants.DEFAULT_MCAP_CHUNK_SIZE_BYTES,
+      )
+    else:
+      self.assertEqual(
+          default_logger._impl._file_handler._mcap_chunk_size_bytes,
+          constants.DEFAULT_MCAP_CHUNK_SIZE_BYTES,
+      )
 
     custom_chunk_size = 16 * 1024 * 1024
     custom_logger = base_logger.BaseLogger(
@@ -293,19 +339,34 @@ class BaseLoggerTest(absltest.TestCase):
         output_directory=self.output_dir,
         required_topics=self.required_topics,
         mcap_chunk_size_bytes=custom_chunk_size,
+        use_cc_extension=use_cc_extension,
     )
-    self.assertEqual(
-        custom_logger._file_handler._mcap_chunk_size_bytes,
-        custom_chunk_size,
-    )
+    if use_cc_extension:
+      self.assertEqual(
+          custom_logger._impl._cpp_writer.mcap_chunk_size_bytes,
+          custom_chunk_size,
+      )
+    else:
+      self.assertEqual(
+          custom_logger._impl._file_handler._mcap_chunk_size_bytes,
+          custom_chunk_size,
+      )
 
-  def test_stop_session_finalizes_and_prevents_leaks_on_worker_error(self):
+  @parameterized.named_parameters(('cpp', True), ('python', False))
+  def test_stop_session_finalizes_and_prevents_leaks_on_worker_error(
+      self, use_cc_extension
+  ):
     logger = base_logger.BaseLogger(
         agent_id=self.agent_id,
         output_directory=self.output_dir,
         required_topics=self.required_topics,
+        use_cc_extension=use_cc_extension,
     )
-    real_write = logger._file_handler.write_message
+    real_write = (
+        logger._impl._file_handler.write_message
+        if not use_cc_extension
+        else None
+    )
     fds_before = len(os.listdir('/proc/self/fd'))
 
     for i in range(5):
@@ -314,15 +375,25 @@ class BaseLoggerTest(absltest.TestCase):
           task_id=f'task_{i}',
           output_file_prefix=f'session_{i}',
       )
-      logger._file_handler.write_message = mock.Mock(
-          side_effect=ValueError('Simulated writer failure')
-      )
-      logger.write_proto_message(
-          topic='/sensor/cam0',
-          message=label_pb2.LabelMessage(key='test'),
-          publish_time_nsec=1050 + i * 1000,
-      )
-      time.sleep(0.05)
+      if use_cc_extension:
+        logger.write_proto_message(
+            topic='/sensor/cam0',
+            message=label_pb2.LabelMessage(key='test'),
+            publish_time_nsec=1050 + i * 1000,
+        )
+        logger._impl._cpp_writer.inject_worker_error_for_testing(
+            'Simulated writer failure'
+        )
+      else:
+        logger._impl._file_handler.write_message = mock.Mock(
+            side_effect=ValueError('Simulated writer failure')
+        )
+        logger.write_proto_message(
+            topic='/sensor/cam0',
+            message=label_pb2.LabelMessage(key='test'),
+            publish_time_nsec=1050 + i * 1000,
+        )
+        time.sleep(0.05)
 
       with self.assertRaisesRegex(RuntimeError, 'Log writer thread failed'):
         logger.stop_session(stop_nsec=2000 + i * 1000)
@@ -330,14 +401,81 @@ class BaseLoggerTest(absltest.TestCase):
       # Verify session state is reset, file handle and mcap writer are released,
       # and no unfinalized shards are stranded in tmp/.
       self.assertFalse(logger.is_session_started())
-      self.assertIsNone(logger._file_handler._file_handle)
-      self.assertIsNone(logger._file_handler._mcap_writer)
+      if use_cc_extension:
+        self.assertFalse(logger._impl._cpp_writer.has_active_file_handle())
+      else:
+        self.assertIsNone(logger._impl._file_handler._file_handle)
+        self.assertIsNone(logger._impl._file_handler._mcap_writer)
+        logger._impl._file_handler.write_message = real_write
       tmp_dir = pathlib.Path(self.output_dir) / 'tmp'
       self.assertEqual(list(tmp_dir.glob('*.mcap')), [])
-      logger._file_handler.write_message = real_write
 
     fds_after = len(os.listdir('/proc/self/fd'))
     self.assertLessEqual(fds_after, fds_before)
+
+  def test_no_shard_size_limit_when_non_positive(self):
+    logger = base_logger.BaseLogger(
+        agent_id=self.agent_id,
+        output_directory=self.output_dir,
+        required_topics=self.required_topics,
+        optional_topics=self.optional_topics,
+        file_shard_size_limit_bytes=0,
+        use_cc_extension=True,
+    )
+    logger.start_session(
+        start_nsec=1000, task_id='task_unbounded', output_file_prefix='unb'
+    )
+    for i in range(5):
+      logger.write_proto_message(
+          topic='/sensor/cam0',
+          message=label_pb2.LabelMessage(key=f'frame_{i}'),
+          publish_time_nsec=1100 + i * 10,
+      )
+    logger.stop_session(stop_nsec=2000)
+
+    self.assertLen(
+        list(pathlib.Path(self.output_dir).rglob('unb-shard0.mcap')), 1
+    )
+    self.assertEmpty(
+        list(pathlib.Path(self.output_dir).rglob('unb-shard1.mcap'))
+    )
+
+  def test_automatic_fallback_when_cpp_extension_unavailable(self):
+    with mock.patch.object(base_logger, 'HAS_CPP_LOG_WRITER', False):
+      with self.assertLogs(level='WARNING') as log_output:
+        logger = base_logger.BaseLogger(
+            agent_id=self.agent_id,
+            output_directory=self.output_dir,
+            required_topics=self.required_topics,
+            use_cc_extension=True,
+        )
+      self.assertTrue(
+          any(
+              'falling back to the Python BaseLogger implementation' in msg
+              for msg in log_output.output
+          )
+      )
+      self.assertFalse(logger.uses_cc_extension)
+      logger.start_session(
+          start_nsec=1000, task_id='task_fb', output_file_prefix='fb'
+      )
+      logger.write_proto_message(
+          topic='/sensor/cam0',
+          message=label_pb2.LabelMessage(key='test'),
+          publish_time_nsec=1500,
+      )
+      logger.stop_session(stop_nsec=2000)
+      self.assertLen(
+          list(pathlib.Path(self.output_dir).rglob('fb-shard0.mcap')), 1
+      )
+
+  def test_default_use_cc_extension_is_true(self):
+    logger = base_logger.BaseLogger(
+        agent_id=self.agent_id,
+        output_directory=self.output_dir,
+        required_topics=self.required_topics,
+    )
+    self.assertTrue(logger.uses_cc_extension)
 
 
 if __name__ == '__main__':

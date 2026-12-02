@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from absl import app
 from absl import flags
 
-from safari_sdk import utils
+from safari_sdk import config
 from safari_sdk.agent.framework.eval import agent_eval_lib
 from safari_sdk.orchestrator.helpers import orchestrator_helper
 
@@ -48,11 +48,13 @@ _SUBPROCESS_LOG_DIR = flags.DEFINE_string(
     help="The directory to store the subprocess logs.",
 )
 
+_ROBOT_ID = config.define_robot_id_config()
+
 
 def main(argv: Sequence[str]) -> None:
   if len(argv) > 1:
     raise app.UsageError("Too many command-line arguments.")
-  robot_id = utils.get_required_robot_id()
+  robot_id = _ROBOT_ID.get_required_value()
   orchestrator_client = orchestrator_helper.OrchestratorHelper(
       robot_id=robot_id,
       job_type=orchestrator_helper.JOB_TYPE.EVALUATION,

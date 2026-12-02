@@ -15,7 +15,7 @@
 """Logger for Episodic data."""
 
 import collections
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import copy
 import dataclasses
 import time
@@ -36,6 +36,36 @@ from safari_sdk.logging.python import constants
 from safari_sdk.logging.python import session_manager as session_manager_lib
 from safari_sdk.logging.python import session_metadata as session_metadata_lib
 from safari_sdk.protos import label_pb2
+
+
+_SUPPORTED_NUMERIC_DTYPES = (
+    np.uint8,
+    np.uint16,
+    np.uint32,
+    np.int32,
+    np.int64,
+    np.float32,
+    np.float64,
+)
+
+
+def _is_valid_policy_extra_value(value: Any) -> bool:
+  """Returns whether a policy_extra value can be serialized by LogWriter."""
+  arr = np.asarray(value)
+  if arr.dtype in _SUPPORTED_NUMERIC_DTYPES:
+    return True
+  # Besides numeric arrays, C++ LogWriter only supports scalar (0-D) strings or
+  # bytes. String values may use np.str_, np.bytes_, or np.object_ (which
+  # dm_env.specs.StringArray uses). Because np.asarray() also wraps arbitrary
+  # Python objects (e.g. dicts) into a 0-D np.object_ array, we must verify both
+  # that the array is 0-D and that its unwrapped item is actually str or bytes.
+  if (
+      np.issubdtype(arr.dtype, np.str_)
+      or np.issubdtype(arr.dtype, np.bytes_)
+      or np.issubdtype(arr.dtype, np.object_)
+  ):
+    return arr.ndim == 0 and isinstance(arr.item(), (str, bytes))
+  return False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -77,9 +107,27 @@ class EpisodicLoggerConfig:
       written to disk in a single batch.
     num_workers: The number of workers to use for writing to disk. If None, the
       default number of workers will be used.
-    file_shard_size_limit_bytes: The file shard size limits in bytes. Default is
-      constants.DEFAULT_FILE_SHARD_SIZE_LIMIT_BYTES (1GB).
+    file_shard_size_limit_bytes: Optional file shard size limit in bytes. If
+      None, defaults to constants.DEFAULT_FILE_SHARD_SIZE_LIMIT_BYTES (1 GiB),
+      or to single_file_episode_max_bytes when single_file_episode_feature_group
+      is a static string. Cannot be set together with
+      single_file_episode_feature_group.
     setup_configs: The setup configs to be added to the session.
+    single_file_episode_feature_group: Optional feature group name, or a
+      callable evaluated once per episode in reset() returning the episode's
+      feature group name (single-file episode mode) or None (standard sharded
+      episode mode). When active for an episode, that episode targets a single
+      MCAP file capped at single_file_episode_max_bytes, flush() drains pending
+      writes without closing open file handles, and the finalized session
+      carries the feature group label (or single_file_episode_overflow=True if
+      the episode exceeded single_file_episode_max_bytes and spanned multiple
+      shards).
+    single_file_episode_output_directory: Optional output directory used for
+      single-file episodes (for example, when an uploader watches a dedicated
+      directory for single-file episodes while standard episodes go to
+      output_directory). Defaults to output_directory.
+    single_file_episode_max_bytes: Maximum uncompressed payload bytes for a
+      single-file episode before shard rollover (default 5 GiB).
   """
 
   agent_id: str
@@ -88,7 +136,7 @@ class EpisodicLoggerConfig:
   image_observation_keys: Sequence[str]
   proprioceptive_observation_keys: Sequence[str]
   timestep_spec: gdmr_types.TimeStepSpec
-  action_spec: gdmr_types.ActionSpec  # pytype: disable=invalid-annotation
+  action_spec: gdmr_types.ActionSpec  # pyrefly: ignore[invalid-type-var]
   policy_extra_spec: gdmr_types.ExtraOutputSpec  # pyrefly: ignore[invalid-type-var]
   metadata_config: session_metadata_lib.SessionMetadataConfig = (
       dataclasses.field(
@@ -100,15 +148,25 @@ class EpisodicLoggerConfig:
   timestamp_key: str | None = None
   batch_size: int | None = None
   num_workers: int | None = None
-  file_shard_size_limit_bytes: int = (
-      constants.DEFAULT_FILE_SHARD_SIZE_LIMIT_BYTES
-  )
+  file_shard_size_limit_bytes: int | None = None
   setup_configs: Mapping[str, struct_pb2.Value] | None = None
+  single_file_episode_feature_group: str | Callable[[], str | None] | None = (
+      None
+  )
+  single_file_episode_output_directory: str | None = None
+  single_file_episode_max_bytes: int = (
+      constants.DEFAULT_SINGLE_FILE_EPISODE_MAX_BYTES
+  )
 
   def __post_init__(self):
-    for field_name in ("agent_id", "task_id"):
+    for field_name in (
+        "agent_id",
+        "task_id",
+        "single_file_episode_feature_group",
+        "single_file_episode_output_directory",
+    ):
       value = getattr(self, field_name)
-      if value is None:
+      if not isinstance(value, str):
         continue
       stripped = value.strip()
       if stripped != value:
@@ -151,6 +209,36 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
           f"Batch size must be at least {constants.MIN_BATCH_SIZE}. If you want"
           " to disable batching, please set batch_size to None."
       )
+
+    if (
+        config.single_file_episode_output_directory is not None
+        and not config.single_file_episode_output_directory
+    ):
+      raise ValueError(
+          "single_file_episode_output_directory must be a non-empty string"
+          " when set."
+      )
+
+    if config.single_file_episode_feature_group is not None:
+      if isinstance(config.single_file_episode_feature_group, str):
+        if not config.single_file_episode_feature_group:
+          raise ValueError(
+              "single_file_episode_feature_group must be a non-empty string"
+              " when set."
+          )
+      elif not callable(config.single_file_episode_feature_group):
+        raise TypeError(
+            "single_file_episode_feature_group must be a str, callable, or"
+            " None."
+        )
+      if config.file_shard_size_limit_bytes is not None:
+        raise ValueError(
+            "file_shard_size_limit_bytes cannot be set when"
+            " single_file_episode_feature_group is set; use"
+            " single_file_episode_max_bytes instead."
+        )
+      if config.single_file_episode_max_bytes <= 0:
+        raise ValueError("single_file_episode_max_bytes must be positive.")
     topics = {
         constants.ACTION_TOPIC_NAME,
         constants.TIMESTEP_TOPIC_NAME,
@@ -191,24 +279,23 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
         session_metadata_config=config.metadata_config,
     )
 
-    max_num_workers = (
-        config.num_workers
-        if config.num_workers
-        else constants.DEFAULT_NUM_WORKERS
+    primary_output_dir = (
+        config.single_file_episode_output_directory or config.output_directory
+        if isinstance(config.single_file_episode_feature_group, str)
+        else config.output_directory
     )
-    thread_pool_log_writer_config = log_writer.ThreadPoolLogWriterConfig(
-        max_num_workers=max_num_workers,
-        image_observation_keys=[
-            constants.OBSERVATION_KEY_TEMPLATE.format(key)
-            for key in config.image_observation_keys
-        ],
-        mcap_file_config=log_writer.McapFileConfig(
-            output_dir=config.output_directory,
-            filename_prefix=constants.MCAP_FILE_NAME_PREFIX,
-            file_metadata_topic=constants.FILE_METADATA_TOPIC_NAME,
-            agent_id=config.agent_id,
-            file_shard_size_limit_bytes=config.file_shard_size_limit_bytes,
-        ),
+    if config.file_shard_size_limit_bytes is not None:
+      file_shard_size_limit_bytes = config.file_shard_size_limit_bytes
+    elif isinstance(config.single_file_episode_feature_group, str):
+      file_shard_size_limit_bytes = config.single_file_episode_max_bytes
+    else:
+      file_shard_size_limit_bytes = (
+          constants.DEFAULT_FILE_SHARD_SIZE_LIMIT_BYTES
+      )
+    thread_pool_log_writer_config = _build_writer_config(
+        config=config,
+        output_dir=primary_output_dir,
+        file_shard_size_limit_bytes=file_shard_size_limit_bytes,
     )
 
     writer = log_writer.create_log_writer(config=thread_pool_log_writer_config)
@@ -236,6 +323,13 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
     """
     self._config = config
     self._writer = writer
+    self._single_file_writer: log_writer.LogWriter | None = None
+    self._active_writer: log_writer.LogWriter = writer
+    self._active_single_file_feature_group: str | None = (
+        config.single_file_episode_feature_group
+        if isinstance(config.single_file_episode_feature_group, str)
+        else None
+    )
     self._batch_size = config.batch_size
 
     if self._batch_size is not None:
@@ -253,6 +347,9 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
     self._timestep_batch = collections.defaultdict(list)
     self._action_batch = collections.defaultdict(list)
     self._policy_extra_batch = collections.defaultdict(list)
+    # Will be filled in the first call to _add_policy_extra_to_batch to ensure
+    # that all policy_extra keys are consistent across all steps in an episode.
+    self._policy_extra_keys: set[str] | None = None
 
     self._session_manager = session_manager
 
@@ -296,13 +393,72 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
   def stop(self) -> None:
     """Stops the logger and writes any remaining data."""
     self._writer.stop()
+    if self._single_file_writer is not None:
+      self._single_file_writer.stop()
     self._is_recording = False
     self._stopped = True
 
   def flush(self) -> None:
     """Flushes the logger and writes any remaining data."""
+    if isinstance(self._config.single_file_episode_feature_group, str):
+      self._writer.flush()
+      return
+    if self._single_file_writer is not None:
+      self._single_file_writer.flush()
     self._writer.stop()
     self._writer.start()
+
+  def _get_or_create_single_file_writer(self) -> log_writer.LogWriter:
+    """Lazily creates and returns the writer used for single-file episodes."""
+    if self._single_file_writer is None:
+      output_dir = (
+          self._config.single_file_episode_output_directory
+          or self._config.output_directory
+      )
+      writer_config = _build_writer_config(
+          config=self._config,
+          output_dir=output_dir,
+          file_shard_size_limit_bytes=self._config.single_file_episode_max_bytes,
+      )
+      writer = log_writer.create_log_writer(config=writer_config)
+      if writer is None:
+        raise ValueError("Failed to create single-file episode log writer.")
+      self._single_file_writer = writer
+    return self._single_file_writer
+
+  def _resolve_episode_feature_group(self) -> str | None:
+    """Returns the single-file feature group for the current episode, or None."""
+    configured = self._config.single_file_episode_feature_group
+    if configured is None:
+      return None
+    if isinstance(configured, str):
+      return configured
+    try:
+      resolved = configured()
+    except Exception:  # pylint: disable=broad-exception-caught
+      logging.warning(
+          "single_file_episode_feature_group callable raised an exception;"
+          " falling back to standard episode logging.",
+          exc_info=True,
+      )
+      return None
+    if resolved is None:
+      return None
+    if not isinstance(resolved, str):
+      logging.warning(
+          "single_file_episode_feature_group callable returned non-str %r;"
+          " falling back to standard episode logging.",
+          type(resolved),
+      )
+      return None
+    stripped = resolved.strip()
+    if not stripped:
+      logging.warning(
+          "single_file_episode_feature_group callable returned an empty"
+          " string; falling back to standard episode logging."
+      )
+      return None
+    return stripped
 
   def _get_timestamp_ns_from_timestep(self, timestep: dm_env.TimeStep) -> int:
     """Returns the timestamp from the TimeStep in nanoseconds."""
@@ -351,6 +507,15 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
     self._reset_saved_data()
     self._episode_end_time_ns = None
     self._episode_start_time_ns = timestamp_ns
+    self._active_single_file_feature_group = (
+        self._resolve_episode_feature_group()
+    )
+    if self._active_single_file_feature_group is not None and callable(
+        self._config.single_file_episode_feature_group
+    ):
+      self._active_writer = self._get_or_create_single_file_writer()
+    else:
+      self._active_writer = self._writer
 
     # Try to start a new session.
     try:
@@ -487,6 +652,30 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
 
   def _add_policy_extra_to_batch(self, policy_extra: Mapping[str, Any]) -> None:
     # Adds the policy extra to the current batch.
+    current_keys = set(policy_extra.keys())
+    if (
+        self._policy_extra_keys is not None
+        and current_keys != self._policy_extra_keys
+    ):
+      raise ValueError(
+          "policy_extra keys must be consistent across all steps in an"
+          f" episode. Expected {sorted(self._policy_extra_keys)}, got"
+          f" {sorted(current_keys)}."
+      )
+
+    for key, value in policy_extra.items():
+      if not _is_valid_policy_extra_value(value):
+        arr = np.asarray(value)
+        raise TypeError(
+            f"Unsupported policy_extra value for key '{key}': expected a"
+            f" numeric array with dtype in {_SUPPORTED_NUMERIC_DTYPES} or a"
+            f" scalar string/bytes, got {type(value).__name__}"
+            f" (dtype={arr.dtype}, shape={arr.shape})."
+        )
+
+    if self._policy_extra_keys is None:
+      self._policy_extra_keys = current_keys
+
     for key, value in policy_extra.items():
       self._policy_extra_batch[
           constants.POLICY_EXTRA_KEY_TEMPLATE.format(key)
@@ -523,7 +712,7 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
     for key, value in self._timestep_batch.items():
       self._timestep_batch[key] = np.asarray(value)  # pyrefly: ignore[unsupported-operation]
 
-    self._writer.enqueue_episode_data(
+    self._active_writer.enqueue_episode_data(
         self._timestep_batch, self._timestep_publish_time_ns, timestep_options
     )
 
@@ -544,7 +733,7 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
     for key, value in self._action_batch.items():
       self._action_batch[key] = np.asarray(value)  # pyrefly: ignore[unsupported-operation]
 
-    self._writer.enqueue_episode_data(
+    self._active_writer.enqueue_episode_data(
         self._action_batch, self._action_publish_time_ns, action_options
     )
 
@@ -556,7 +745,7 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
     for key, value in self._policy_extra_batch.items():
       self._policy_extra_batch[key] = np.asarray(value)  # pyrefly: ignore[unsupported-operation]
 
-    self._writer.enqueue_episode_data(
+    self._active_writer.enqueue_episode_data(
         self._policy_extra_batch,
         self._action_publish_time_ns,
         policy_extra_options,
@@ -589,7 +778,7 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
 
     self._write_batch(last_batch=True)
     self._write_session()
-    self._writer.finalize_episode(self._episode_uuid)
+    self._active_writer.finalize_episode(self._episode_uuid)
 
     # Mark the logger as not recording once the episode has been written.
     self._is_recording = False
@@ -652,7 +841,7 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
     """
     self._session_manager.add_session_label(
         label_pb2.LabelMessage(
-            key="image_observation_keys",
+            key=constants.IMAGE_OBSERVATION_KEYS_LABEL_KEY,
             label_value=struct_pb2.Value(
                 list_value=struct_pb2.ListValue(
                     values=[
@@ -665,7 +854,7 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
     )
     self._session_manager.add_session_label(
         label_pb2.LabelMessage(
-            key="proprioceptive_observation_keys",
+            key=constants.PROPRIOCEPTIVE_OBSERVATION_KEYS_LABEL_KEY,
             label_value=struct_pb2.Value(
                 list_value=struct_pb2.ListValue(
                     values=[
@@ -679,7 +868,7 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
 
     self._session_manager.add_session_label(
         label_pb2.LabelMessage(
-            key="number_of_timesteps",
+            key=constants.NUMBER_OF_TIMESTEPS_LABEL_KEY,
             label_value=struct_pb2.Value(
                 number_value=self._current_episode_step
             ),
@@ -690,6 +879,35 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
       for config_id, config in self._setup_configs.items():
         self._session_manager.add_setup_config(config_id, config)
 
+    if self._active_single_file_feature_group is not None:
+      num_shards = self._active_writer.get_num_shards(self._episode_uuid)
+      if num_shards <= 1:
+        self._session_manager.add_session_label(
+            label_pb2.LabelMessage(
+                key=constants.SINGLE_FILE_EPISODE_FEATURE_GROUP_LABEL_KEY,
+                label_value=struct_pb2.Value(
+                    string_value=self._active_single_file_feature_group
+                ),
+            )
+        )
+      else:
+        logging.warning(
+            "Episode %s spanned %d shards (exceeding"
+            " single_file_episode_max_bytes=%d); setting %s=True instead of"
+            " %s.",
+            self._episode_uuid,
+            num_shards,
+            self._config.single_file_episode_max_bytes,
+            constants.SINGLE_FILE_EPISODE_OVERFLOW_LABEL_KEY,
+            constants.SINGLE_FILE_EPISODE_FEATURE_GROUP_LABEL_KEY,
+        )
+        self._session_manager.add_session_label(
+            label_pb2.LabelMessage(
+                key=constants.SINGLE_FILE_EPISODE_OVERFLOW_LABEL_KEY,
+                label_value=struct_pb2.Value(bool_value=True),
+            )
+        )
+
     episode_end_time_ns = self._last_timestep_publish_time_ns
     logging.info("Episode end time ns: %d", episode_end_time_ns)
     session = self._session_manager.stop_session(
@@ -697,7 +915,7 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
     )
     self._episode_end_time_ns = episode_end_time_ns
 
-    self._writer.enqueue_session_data(
+    self._active_writer.enqueue_session_data(
         session,
         log_writer.EnqueueMcapFileOptions(
             episode_uuid=self._episode_uuid,
@@ -720,6 +938,7 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
 
   def _reset_saved_data(self) -> None:
     self._reset_batch_data(reset_episode=True)
+    self._policy_extra_keys = None
     self._current_episode_step = 0
     self._current_batch_size = 0
     self._batch_number = 0
@@ -780,6 +999,33 @@ class EpisodicLogger(episodic_logger.EpisodicLogger):
     except ValueError:
       logging.exception("Policy extra validation failed for policy extra.")
       raise
+
+
+def _build_writer_config(
+    config: EpisodicLoggerConfig,
+    output_dir: str,
+    file_shard_size_limit_bytes: int,
+) -> log_writer.ThreadPoolLogWriterConfig:
+  """Builds a ThreadPoolLogWriterConfig for the given output directory."""
+  max_num_workers = (
+      config.num_workers
+      if config.num_workers
+      else constants.DEFAULT_NUM_WORKERS
+  )
+  return log_writer.ThreadPoolLogWriterConfig(
+      max_num_workers=max_num_workers,
+      image_observation_keys=[
+          constants.OBSERVATION_KEY_TEMPLATE.format(key)
+          for key in config.image_observation_keys
+      ],
+      mcap_file_config=log_writer.McapFileConfig(
+          output_dir=output_dir,
+          filename_prefix=constants.MCAP_FILE_NAME_PREFIX,
+          file_metadata_topic=constants.FILE_METADATA_TOPIC_NAME,
+          agent_id=config.agent_id,
+          file_shard_size_limit_bytes=file_shard_size_limit_bytes,
+      ),
+  )
 
 
 def _validate_metadata(

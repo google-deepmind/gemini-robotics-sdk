@@ -29,6 +29,7 @@ from safari_sdk.protos import sensor_calibration_pb2
 from safari_sdk.protos import transform_pb2
 from safari_sdk.protos import vector_pb2
 from safari_sdk.protos.logging import audio_pb2
+from safari_sdk.protos.logging import contact_state_pb2
 from safari_sdk.protos.logging import contact_surface_pb2
 from safari_sdk.protos.logging import imu_pb2
 from safari_sdk.protos.logging import metadata_pb2
@@ -40,6 +41,7 @@ from tensorflow.core.example import example_pb2
 LOG_MESSAGE_TYPE = (
     # go/keep-sorted start
     audio_pb2.Audio
+    | contact_state_pb2.ContactStates
     | contact_surface_pb2.ContactSurface
     | example_pb2.Example
     | fingers_pb2.FingerSensor

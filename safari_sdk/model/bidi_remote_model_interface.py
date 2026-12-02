@@ -17,9 +17,11 @@
 from collections.abc import Callable, Mapping, Sequence
 import dataclasses
 import datetime
+import logging
 import threading
 import time
 
+import grpc
 import jax
 import numpy as np
 
@@ -28,78 +30,222 @@ from safari_sdk.model import bidi_session
 from safari_sdk.model import constants
 from safari_sdk.model import observation_to_model_query_contents
 from safari_sdk.model import payload_codec
+from safari_sdk.protos import modelserving_pb2
+
+# Latency metrics a query reports, in milliseconds. Declared once so that the
+# telemetry, the policy's output spec and its sentinel dict cannot drift apart.
+LATENCY_METRIC_KEYS = (
+    # Client-side inference time: stream round trip plus client processing.
+    # Excludes the time a finished response sat waiting for the next step.
+    "inference_total_ms",
+    # Model execution inside the backend.
+    "remote_inference_ms",
+    # Stream round trip minus backend execution: the wire alone.
+    "client_wire_transit_ms",
+    # Client CPU: observation encoding before the send plus chunk decoding.
+    "client_processing_ms",
+    # Client CPU spent JPEG-compressing the observation images.
+    "client_image_encode_ms",
+    # Round trip of a payload-free RPC, measured once when the session opens.
+    "server_ping_ms",
+    # Legacy aggregate: total minus remote.
+    "network_overhead_ms",
+)
+
+_ZERO = datetime.timedelta(0)
 
 
-@dataclasses.dataclass(frozen=True, kw_only=True)
+def _to_ms(duration: datetime.timedelta | None) -> float | None:
+  return None if duration is None else duration.total_seconds() * 1000.0
+
+
+@dataclasses.dataclass(kw_only=True)
 class BidiModelTelemetry:
-  """Telemetry metrics for a bidirectional model query.
+  """Timestamps and derived latency metrics of a single bidi model query.
+
+  Two clocks are involved and never compared with each other: `server_*`
+  timestamps are UTC wall-clock datetimes stamped by the backend, `client_*`
+  timestamps are `time.perf_counter()` seconds taken on this machine. Every
+  derived duration is computed from timestamps of one clock only. Chunks of a
+  streamed response are folded in through `record_chunk()`; the durations then
+  describe the response up to the latest chunk recorded.
 
   Attributes:
-    request_time: Timestamp when the observation request was sent / processed by
-      the backend.
-    response_time: Timestamp when the model response was received / emitted by
-      the backend.
-    remote_inference_duration: Duration of model execution on the server
-      backend.
-    network_overhead_duration: Duration of client round-trip transit minus
-      remote inference duration.
-    client_image_encode_duration: Duration spent compressing camera observation
-      images on client.
-    wire_transit_duration: Physical wire transit duration excluding server
-      compute, if measured.
-    client_processing_duration: Client CPU workstation processing time, if
-      measured.
-    rng_key: Random number generator key returned by the model backend.
+    server_request_time: When the backend received the observation request.
+    server_response_times: When the backend emitted each action chunk, in chunk
+      order.
+    client_start_time_sec: When the client started preparing the observation
+      payload.
+    client_send_time_sec: When the client put the observation frame on the
+      stream.
+    client_recv_times_sec: When each action chunk arrived from the stream.
+    client_decode_start_times_sec: Immediately before decoding each chunk.
+    client_decode_end_times_sec: Immediately after decoding each chunk.
+    client_image_encode_duration: Time spent JPEG-compressing the observation
+      images.
+    server_ping_duration: Round trip of a payload-free RPC measured when the
+      session opened, if the ping succeeded.
+    rng_key: Random number generator key returned by the backend, if any.
   """
 
-  # Wall-clock timestamps (UTC)
-  request_time: datetime.datetime | None = None
-  response_time: datetime.datetime | None = None
+  # --- Server timestamps (UTC wall-clock) ---
+  server_request_time: datetime.datetime | None = None
+  server_response_times: list[datetime.datetime] = dataclasses.field(
+      default_factory=list
+  )
 
-  # Latency durations
-  remote_inference_duration: datetime.timedelta | None = None
-  network_overhead_duration: datetime.timedelta | None = None
+  # --- Client timestamps (`time.perf_counter()` seconds) ---
+  client_start_time_sec: float | None = None
+  client_send_time_sec: float | None = None
+  client_recv_times_sec: list[float] = dataclasses.field(default_factory=list)
+  client_decode_start_times_sec: list[float] = dataclasses.field(
+      default_factory=list
+  )
+  client_decode_end_times_sec: list[float] = dataclasses.field(
+      default_factory=list
+  )
+
+  # --- Durations measured outside this class ---
   client_image_encode_duration: datetime.timedelta | None = None
-  wire_transit_duration: datetime.timedelta | None = None
-  client_processing_duration: datetime.timedelta | None = None
+  server_ping_duration: datetime.timedelta | None = None
 
-  # Metadata
+  # --- Metadata ---
   rng_key: list[int] | None = None
 
-  @property
-  def remote_inference_ms(self) -> float | None:
-    """Server-side model inference time in milliseconds."""
-    if self.remote_inference_duration is not None:
-      return self.remote_inference_duration.total_seconds() * 1000.0
-    return None
+  def record_chunk(
+      self,
+      response: modelserving_pb2.CmCustomBidiResponse,
+      *,
+      client_recv_time_sec: float,
+      client_decode_start_time_sec: float,
+      client_decode_end_time_sec: float,
+      rng_key: list[int] | None,
+  ) -> None:
+    """Folds one received action chunk into the telemetry.
+
+    Args:
+      response: The chunk as received from the stream. Its backend timestamps
+        are read directly; a chunk without them contributes no server time.
+      client_recv_time_sec: When the chunk arrived from the stream.
+      client_decode_start_time_sec: Immediately before the chunk was decoded.
+      client_decode_end_time_sec: Immediately after the chunk was decoded.
+      rng_key: The RNG key carried in the chunk's metadata, if any.
+    """
+    if self.server_request_time is None and response.HasField(
+        "backend_request_time"
+    ):
+      self.server_request_time = response.backend_request_time.ToDatetime(
+          tzinfo=datetime.timezone.utc
+      )
+    if response.HasField("backend_response_time"):
+      self.server_response_times.append(
+          response.backend_response_time.ToDatetime(
+              tzinfo=datetime.timezone.utc
+          )
+      )
+    self.client_recv_times_sec.append(client_recv_time_sec)
+    self.client_decode_start_times_sec.append(client_decode_start_time_sec)
+    self.client_decode_end_times_sec.append(client_decode_end_time_sec)
+    if rng_key is not None:
+      self.rng_key = rng_key
 
   @property
-  def network_overhead_ms(self) -> float | None:
-    """Network overhead in milliseconds."""
-    if self.network_overhead_duration is not None:
-      return self.network_overhead_duration.total_seconds() * 1000.0
-    return None
+  def server_response_time(self) -> datetime.datetime | None:
+    """When the backend emitted the latest chunk recorded."""
+    return (
+        self.server_response_times[-1] if self.server_response_times else None
+    )
 
   @property
-  def client_image_encode_ms(self) -> float | None:
-    """Client image compression time in milliseconds."""
-    if self.client_image_encode_duration is not None:
-      return self.client_image_encode_duration.total_seconds() * 1000.0
-    return None
+  def server_duration(self) -> datetime.timedelta | None:
+    """Backend execution time, from request receipt to the latest chunk."""
+    if self.server_request_time is None or not self.server_response_times:
+      return None
+    return max(_ZERO, self.server_response_times[-1] - self.server_request_time)
 
   @property
-  def wire_transit_ms(self) -> float | None:
-    """Physical wire transit in milliseconds."""
-    if self.wire_transit_duration is not None:
-      return self.wire_transit_duration.total_seconds() * 1000.0
-    return None
+  def action_response_duration(self) -> datetime.timedelta | None:
+    """Stream round trip, from the send to the arrival of the latest chunk."""
+    if self.client_send_time_sec is None or not self.client_recv_times_sec:
+      return None
+    return max(
+        _ZERO,
+        datetime.timedelta(
+            seconds=self.client_recv_times_sec[-1] - self.client_send_time_sec
+        ),
+    )
 
   @property
-  def client_processing_ms(self) -> float | None:
-    """Client workstation processing time in milliseconds."""
-    if self.client_processing_duration is not None:
-      return self.client_processing_duration.total_seconds() * 1000.0
-    return None
+  def client_processing_duration(self) -> datetime.timedelta | None:
+    """Client CPU time: encoding before the send plus decoding every chunk."""
+    if self.client_start_time_sec is None or self.client_send_time_sec is None:
+      return None
+    pre_send_sec = max(
+        0.0, self.client_send_time_sec - self.client_start_time_sec
+    )
+    decode_sec = sum(
+        max(0.0, end_sec - start_sec)
+        for start_sec, end_sec in zip(
+            self.client_decode_start_times_sec,
+            self.client_decode_end_times_sec,
+        )
+    )
+    return datetime.timedelta(seconds=pre_send_sec + decode_sec)
+
+  @property
+  def total_duration(self) -> datetime.timedelta | None:
+    """Client-side inference time: stream round trip plus client processing.
+
+    Measured from timestamps rather than around the call, so it excludes the
+    time a response that had already arrived spent waiting for the policy's
+    next step.
+    """
+    if (
+        self.action_response_duration is None
+        or self.client_processing_duration is None
+    ):
+      return None
+    return self.action_response_duration + self.client_processing_duration
+
+  @property
+  def wire_transit_duration(self) -> datetime.timedelta | None:
+    """Stream round trip minus backend execution: the wire alone."""
+    if (
+        self.action_response_duration is None
+        or self.server_duration is None
+    ):
+      return None
+    return max(
+        _ZERO, self.action_response_duration - self.server_duration
+    )
+
+  @property
+  def network_overhead_duration(self) -> datetime.timedelta | None:
+    """Everything but backend execution: wire transit plus client processing."""
+    if (
+        self.total_duration is None
+        or self.server_duration is None
+    ):
+      return None
+    return max(
+        _ZERO, self.total_duration - self.server_duration
+    )
+
+  def latency_ms(self) -> dict[str, float | None]:
+    """Returns every metric in `LATENCY_METRIC_KEYS` in milliseconds.
+
+    A metric that cannot be derived from the timestamps recorded so far maps
+    to `None`.
+    """
+    return {
+        "inference_total_ms": _to_ms(self.total_duration),
+        "remote_inference_ms": _to_ms(self.server_duration),
+        "client_wire_transit_ms": _to_ms(self.wire_transit_duration),
+        "client_processing_ms": _to_ms(self.client_processing_duration),
+        "client_image_encode_ms": _to_ms(self.client_image_encode_duration),
+        "server_ping_ms": _to_ms(self.server_ping_duration),
+        "network_overhead_ms": _to_ms(self.network_overhead_duration),
+    }
 
 
 @dataclasses.dataclass(frozen=True)
@@ -135,8 +281,8 @@ class ActionHorizon:
   Chunks from the underlying response stream are folded into the horizon on
   demand:
   - State queries (`is_complete`, `is_exhausted`, `has_arrived_actions`,
-    `available_actions_count`, `snapshot`) non-blockingly drain any chunks
-    already ready in the session
+    `available_actions_count`, `available_actions`, `snapshot`)
+    non-blockingly drain any chunks already ready in the session
     (by calling `read_chunk(blocking=False)` and stopping on `TimeoutError`).
   - `take_next_action()` returns the action at the current execution cursor and
     advances the cursor, blocking (`read_chunk(blocking=True)`) for the next
@@ -146,14 +292,32 @@ class ActionHorizon:
   def __init__(
       self,
       read_chunk: Callable[..., ActionChunk],
+      telemetry: BidiModelTelemetry,
   ):
+    """Initializes the instance.
+
+    Args:
+      read_chunk: Returns the next chunk of the response, blocking for it when
+        called with `blocking=True` and raising `TimeoutError` otherwise if none
+        is ready. Also responsible for recording each chunk it returns into
+        `telemetry`.
+      telemetry: The telemetry of the query this horizon belongs to.
+    """
     self._read_chunk = read_chunk
+    self._telemetry = telemetry
     self._horizon = np.array([])
     self._next_index = 0
     self._chunks_received = 0
     self._is_complete = False
 
+  @property
+  def telemetry(self) -> BidiModelTelemetry:
+    """Telemetry of this query, covering every chunk received so far."""
+    self._drain_ready()
+    return self._telemetry
+
   def _fold_chunk(self, chunk: ActionChunk) -> None:
+    """Appends `chunk` to the horizon."""
     self._chunks_received += 1
     self._is_complete = chunk.is_final
     if self._horizon.size == 0:
@@ -235,6 +399,15 @@ class ActionHorizon:
     """Returns the number of buffered actions currently available to execute."""
     self._drain_ready()
     return max(0, self._horizon.shape[0] - self._next_index)
+
+  def available_actions(self) -> np.ndarray:
+    """Returns the buffered actions currently available to execute.
+
+    These are the actions that have arrived and are past the execution cursor,
+    so `available_actions().shape[0] == available_actions_count`.
+    """
+    self._drain_ready()
+    return self._horizon[self._next_index :]
 
   def snapshot(self, *, wait_until_exhausted: bool = False) -> np.ndarray:
     """Returns a copy of the whole horizon, executed part included.
@@ -321,10 +494,8 @@ class BidiRemoteModelInterface:
     self._lock = threading.Lock()
     self._closed = False
 
-    self._last_telemetry: BidiModelTelemetry | None = None
-
-  def get_telemetry(self) -> BidiModelTelemetry | None:
-    return self._last_telemetry
+    # Baseline round trip of the current session, measured once at `reset()`.
+    self._server_ping_duration: datetime.timedelta | None = None
 
   def reset(self) -> None:
     """Resets the streaming session by closing the current session and opening a fresh one."""
@@ -339,6 +510,29 @@ class BidiRemoteModelInterface:
       session = self._open_bidi_session()
       session.start()
       self._bidi_session = session
+      self._server_ping_duration = self._measure_server_ping(session)
+
+  def _measure_server_ping(
+      self, session: bidi_session.BidiSession
+  ) -> datetime.timedelta | None:
+    """Returns the round trip of a bare RPC on `session`, or None if it failed.
+
+    The ping is a baseline for the network path: comparing it to a query's wire
+    transit time separates base latency from the cost of moving the observation
+    payload. A failed ping only costs that baseline, so it is logged rather than
+    raised.
+
+    Args:
+      session: The session to measure the ping for.
+
+    Returns:
+      The round trip time of the ping, or None if it failed.
+    """
+    try:
+      return session.ping()
+    except grpc.RpcError as e:
+      logging.warning("Failed to ping server: %s", e)
+      return None
 
   def close(self) -> None:
     """Cleans up resources and closes any active streaming session."""
@@ -409,6 +603,7 @@ class BidiRemoteModelInterface:
       )
     session = self._bidi_session
 
+    client_start_time_sec = time.perf_counter()
     serialized_contents = (
         observation_to_model_query_contents.observation_to_model_query_contents(
             observation=model_input,
@@ -420,76 +615,41 @@ class BidiRemoteModelInterface:
             image_observation_keys=self._image_observation_keys,
         )
     )
-
-    start_time_sec = time.perf_counter()
     encoded = payload_codec.encode_observation_payload(
         serialized_contents,
         image_compression_jpeg_quality=self._image_compression_jpeg_quality,
         use_msgpack=session.use_msgpack,
     )
-    client_image_encode_duration = (
-        datetime.timedelta(milliseconds=encoded.encode_time_ms)
-        if encoded.encode_time_ms is not None
-        else None
-    )
-
     request_id = session.send_observation(encoded.payload_bytes)
+
+    telemetry = BidiModelTelemetry(
+        client_start_time_sec=client_start_time_sec,
+        client_send_time_sec=session.get_request_send_time(request_id),
+        client_image_encode_duration=datetime.timedelta(
+            milliseconds=encoded.encode_time_ms
+        ),
+        server_ping_duration=self._server_ping_duration,
+    )
 
     def read_chunk(blocking: bool = True) -> ActionChunk:
       response = session.get_response(
           request_id, timeout=self._chunk_timeout_s if blocking else 0.0
       )
-      action_chunk, resp_rng_key = self._decode_action_chunk(
-          response.output_bytes,
-          use_msgpack=session.use_msgpack,
+      client_recv_time_sec = session.get_chunk_arrive_time(
+          request_id, response.chunk_index
       )
-      self._last_telemetry = self._build_telemetry(
-          session=session,
-          start_time_sec=start_time_sec,
-          client_image_encode_duration=client_image_encode_duration,
-          rng_key=resp_rng_key,
+      decode_start_time_sec = time.perf_counter()
+      actions, rng_key = self._decode_action_chunk(
+          response.output_bytes, use_msgpack=session.use_msgpack
       )
-      return ActionChunk(actions=action_chunk, is_final=response.final_chunk)
+      decode_end_time_sec = time.perf_counter()
+      telemetry.record_chunk(
+          response,
+          client_recv_time_sec=client_recv_time_sec,
+          client_decode_start_time_sec=decode_start_time_sec,
+          client_decode_end_time_sec=decode_end_time_sec,
+          rng_key=rng_key,
+      )
+      return ActionChunk(actions=actions, is_final=response.final_chunk)
 
-    return ActionHorizon(read_chunk=read_chunk)
-
-  def _build_telemetry(
-      self,
-      session: bidi_session.BidiSession,
-      start_time_sec: float,
-      client_image_encode_duration: datetime.timedelta | None,
-      rng_key: list[int] | None,
-  ) -> BidiModelTelemetry:
-    """Builds telemetry for the chunk that was just received.
-
-    Args:
-      session: The session the chunk arrived on.
-      start_time_sec: `time.perf_counter()` reading taken before encoding.
-      client_image_encode_duration: Time spent JPEG-encoding the observation.
-      rng_key: RNG key reported by the backend for this chunk.
-
-    Returns:
-      Telemetry describing the round trip up to and including this chunk.
-    """
-    end_time_sec = time.perf_counter()
-    req_dt = session.last_backend_request_time
-    res_dt = session.last_backend_response_time
-    remote_inference_duration = (
-        res_dt - req_dt if req_dt is not None and res_dt is not None else None
-    )
-    client_round_trip_duration = datetime.timedelta(
-        seconds=end_time_sec - start_time_sec
-    )
-    network_overhead_duration = (
-        client_round_trip_duration - remote_inference_duration
-        if remote_inference_duration is not None
-        else None
-    )
-    return BidiModelTelemetry(
-        request_time=req_dt,
-        response_time=res_dt,
-        remote_inference_duration=remote_inference_duration,
-        network_overhead_duration=network_overhead_duration,
-        client_image_encode_duration=client_image_encode_duration,
-        rng_key=rng_key,
-    )
+    return ActionHorizon(read_chunk=read_chunk, telemetry=telemetry)

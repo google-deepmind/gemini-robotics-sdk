@@ -461,7 +461,7 @@ class UnaryGenAIHandler(nonstreaming_handler.NonStreamingHandler):
     response = await asyncio.wait_for(
         self._client.aio.models.generate_content(
             model=self._model_name,
-            contents=self._conversation_history,
+            contents=self._conversation_history,  # pyrefly: ignore[bad-argument-type]
             config=types.GenerateContentConfig(
                 system_instruction=self._system_instruction,
                 tools=self._tools,

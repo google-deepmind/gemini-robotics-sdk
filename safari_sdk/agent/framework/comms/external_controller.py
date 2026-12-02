@@ -124,13 +124,20 @@ class ExternalControllerFastAPIServer:
     self.framework_status = EARFrameworkStatus.NOT_READY
     self.component_health_dict = {}
 
-    # Enable CORS so the web GUI (on a different port) can make requests.
+    # Restrict CORS to local controller origins used by the web GUI.
+    allowed_origins = list(
+        dict.fromkeys([
+            f"http://{host}:{port}",
+            f"http://localhost:{port}",
+            f"http://127.0.0.1:{port}",
+        ])
+    )
     self._external_controller_server.add_middleware(
         cors.CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=allowed_origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
     )
 
     # Defines the FastAPI endpoints.
@@ -607,54 +614,6 @@ class ExternalControllerFastAPIServer:
           metadata=metadata,
       )
       await self._bus.publish(event=final_event)
-
-    @self._external_controller_server.get("/publish_to_event_bus/")
-    async def publish_to_event_bus(  # pylint: disable=unused-variable
-        event_type: str,
-        data: str,
-        metadata: dict[str, str] | None = None,
-    ) -> dict[str, str]:
-      """ADVANCED endpoint: publishes an event to the event bus directly.
-
-      Publish any event type and data to the event bus. This is an advanced use
-      case and should be used with caution, as there is no guarantee that the
-      event will be handled/subscribed by the EAR framework correctly.
-
-      Example usage (type in the browser's url bar):
-      localhost:8887/publish_to_event_bus/?event_type=MODEL_TEXT_INPUT&data=hello
-      this will publish a MODEL_TEXT_INPUT event to the event bus with data
-      "hello" (essentially saying "hello" to the agent).
-
-      Args:
-        event_type: The type of the event to publish. It must be a string
-          representation of an event_bus.EventType enum.
-        data: The data of the event to publish.
-        metadata: Additional metadata associated with the event. This should be
-          a dictionary of key-value pairs.
-      """
-
-      logging.info("EXTERNAL CONTROLLER: Publish to event bus")
-      try:
-        typed_event_type = event_bus.EventType[event_type]
-        # Publish an event to the event bus.
-        await self._bus.publish(
-            event=event_bus.Event(
-                type=typed_event_type,
-                source=event_bus.EventSource.EXTERNAL_CONTROLLER,
-                data=data,
-                metadata=metadata,  # pyrefly: ignore[bad-argument-type]
-            )
-        )
-        return {"message": "Published event to the event bus."}
-      except KeyError:
-        logging.error("Invalid event type: %s", event_type)
-        raise fastapi.HTTPException(  # pylint: disable=raise-missing-from
-            status_code=fastapi.status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"Invalid event_type: {event_type}. Please choose from the"
-                f" following list: {event_bus.EventType.__members__.keys()}"
-            ),
-        )
 
   async def _handle_framework_status_events(
       self, event: event_bus.Event

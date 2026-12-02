@@ -19,7 +19,8 @@ import functools
 import random
 import threading
 
-from safari_sdk import auth
+from safari_sdk import config
+from safari_sdk import service
 from safari_sdk.orchestrator.client.dataclass import api_response
 from safari_sdk.orchestrator.client.libs import artifact
 from safari_sdk.orchestrator.client.libs import current_robot
@@ -29,6 +30,8 @@ from safari_sdk.orchestrator.client.libs import robot_job
 from safari_sdk.orchestrator.client.libs import robot_job_work_unit
 from safari_sdk.orchestrator.client.libs import rui_workcell_state
 from safari_sdk.orchestrator.client.libs import visual_overlay
+
+_API_KEY_SAFARI = config.define_api_key_safari_config()
 
 JOB_TYPE = robot_job.JobType
 
@@ -152,7 +155,9 @@ class OrchestratorInterface:
   def connect(self) -> RESPONSE:
     """Create connection to the orchestrator server."""
     try:
-      self._connection = auth.get_service()
+      self._connection = service.get_service(
+          _API_KEY_SAFARI.get_required_value()
+      )
     except ValueError as e:
       return RESPONSE(error_message=str(e))
 
@@ -211,6 +216,7 @@ class OrchestratorInterface:
         success=True,
         robot_id=self._robot_id,
         latest_robot_release_configs=response.latest_robot_release_configs,
+        permitted_job_type_codes=response.permitted_job_type_codes,
     )
 
   def disconnect(self) -> None:
@@ -350,6 +356,7 @@ class OrchestratorInterface:
     self._robot_job_work_unit_lib.set_robot_job_info(
         robot_job_id=robot_job_response.robot_job_id,
         launch_command=robot_job_response.launch_command,
+        priority=robot_job_response.robot_job_priority,
     )
     with self._rpc_lock:
       return self._robot_job_work_unit_lib.request_work_unit()

@@ -27,6 +27,7 @@ class RobotJob:
 
   robotJobId: str | None = None
   launchCommand: str | None = None
+  priority: str | None = None
 
 
 @dataclasses_json.dataclass_json

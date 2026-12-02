@@ -135,18 +135,6 @@ FetchContent_Declare(
   FIND_PACKAGE_ARGS QUIET CONFIG PATHS ${GDMR_CACHE_DIR} NO_DEFAULT_PATH
 )
 
-# --- PyBind11 Abseil ---
-set(PYBIND11_ABSEIL_ENABLE_INSTALL ${GDMR_SDK_WARMUP} CACHE BOOL "" FORCE)
-FetchContent_Declare(
-  pybind11_abseil
-  URL https://github.com/pybind/pybind11_abseil/archive/c55fdc9c53d26af70fa8c2314a683abef62fa3f0.tar.gz
-  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-  FIND_PACKAGE_ARGS QUIET CONFIG PATHS ${GDMR_CACHE_DIR} NO_DEFAULT_PATH
-)
-# pybind11_abseil internally forces interprocedural optimization to off. But
-# this is not propagated up to the top level CMakeLists.txt, which means that
-# there will be incompatibility between our targets and the one defined by
-# pybind11_abseil. We force it to on here.
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON CACHE BOOL "" FORCE)
 set(PYBIND11_PROTOBUF_BUILD_TESTING OFF)
 
@@ -253,7 +241,7 @@ FetchContent_Declare(
 
 # Retrieve and build all dependencies
 FetchContent_MakeAvailable(abseil-cpp protobuf
-                           pybind11 pybind11_abseil pybind11_protobuf
+                           pybind11 pybind11_protobuf
                            opencv lz4 zstd mcap)
 
 # Create an imported target for the pre-downloaded protoc binary if we
@@ -371,6 +359,10 @@ target_sources(log_writer_cc PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/safari_sdk/logging/cc/mcap_file_handle.h
   ${CMAKE_CURRENT_SOURCE_DIR}/safari_sdk/logging/cc/mcap_file_handle.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/safari_sdk/logging/cc/mcap_write_op.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/safari_sdk/logging/cc/received_segments_builder.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/safari_sdk/logging/cc/received_segments_builder.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/safari_sdk/logging/cc/stream_log_writer.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/safari_sdk/logging/cc/stream_log_writer.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/safari_sdk/logging/cc/thread_pool_log_writer.h
   ${CMAKE_CURRENT_SOURCE_DIR}/safari_sdk/logging/cc/thread_pool_log_writer.cc
 )
@@ -418,8 +410,6 @@ target_link_libraries(log_writer PUBLIC
     absl::strings
     absl::string_view
     absl::absl_check
-    pybind11_abseil::absl_casters
-    pybind11_abseil::status_casters
     pybind11_protobuf::pybind11_native_proto_caster
 )
 
@@ -431,11 +421,6 @@ target_link_libraries(log_writer PUBLIC
 # to update the RPATH.
 # Install into the safari_sdk namespace (hardcoded, not ${SKBUILD_PROJECT_NAME}).
 install(TARGETS log_writer DESTINATION safari_sdk/logging/cc/python)
-
-# TODO: At the moment pybind11_abseil does not provide a Pip package.
-# We need to install the targets manually. Note that this might conflict with
-# other library that might be installed by the user.
-install(TARGETS status_py_extension_stub ok_status_singleton DESTINATION pybind11_abseil)
 
 if(NOT CMAKE_INSTALL_PREFIX STREQUAL GDMR_CACHE_DIR)
     install(CODE "

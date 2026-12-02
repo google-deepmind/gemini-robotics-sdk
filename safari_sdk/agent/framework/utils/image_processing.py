@@ -14,7 +14,7 @@
 
 """Utility functions for image processing."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import io
 import itertools
 import math
@@ -197,8 +197,8 @@ def _get_image_size(image_data: bytes | Image.Image) -> tuple[int, int]:
 
 
 def stitch_images(
-    images: dict[str, bytes | Image.Image],
-    labels: dict[str, str] | None = None,
+    images: Mapping[str, bytes | Image.Image],
+    labels: Mapping[str, str] | None = None,
     cell_width: int | None = None,
     cell_height: int | None = None,
     show_labels: bool = True,

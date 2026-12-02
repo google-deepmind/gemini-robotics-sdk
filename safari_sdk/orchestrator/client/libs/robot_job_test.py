@@ -31,13 +31,18 @@ class RobotJobTest(absltest.TestCase):
         robot_id="test_robot_id",
         job_type=robot_job.JobType.ALL,
     )
-    robot_job_lib._current_robot_job = mock.MagicMock(
-        spec=robot_job.robot_job.RobotJob
+    robot_job_lib._current_robot_job = robot_job.robot_job.RobotJob(
+        robotJobId="test_robot_job_id",
+        launchCommand="test_launch_command",
+        priority="test_priority",
     )
 
     response = robot_job_lib.get_current_robot_job()
     self.assertTrue(response.success)
     self.assertIsInstance(response.robot_job, robot_job.robot_job.RobotJob)
+    self.assertEqual(response.robot_job_id, "test_robot_job_id")
+    self.assertEqual(response.launch_command, "test_launch_command")
+    self.assertEqual(response.robot_job_priority, "test_priority")
 
   def test_job_type_codes_only_valid(self):
     mock_connection = mock.MagicMock()
@@ -93,6 +98,7 @@ class RobotJobTest(absltest.TestCase):
         "robotJob": {
             "robotJobId": "test_robot_job_id",
             "launchCommand": "test_launch_command",
+            "priority": "test_priority",
         }
     }
 
@@ -106,6 +112,7 @@ class RobotJobTest(absltest.TestCase):
     self.assertEqual(response.robot_id, "test_robot_id")
     self.assertEqual(response.robot_job_id, "test_robot_job_id")
     self.assertEqual(response.launch_command, "test_launch_command")
+    self.assertEqual(response.robot_job_priority, "test_priority")
 
   def test_request_robot_job_bad_server_call(self):
 

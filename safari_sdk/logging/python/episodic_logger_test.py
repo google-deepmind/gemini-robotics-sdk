@@ -38,6 +38,7 @@ from safari_sdk.logging.python import mcap_parser_utils
 from safari_sdk.logging.python import episodic_logger
 from safari_sdk.logging.python import session_manager as session_manager_lib
 from safari_sdk.logging.python import session_metadata as session_metadata_lib
+from safari_sdk.protos.logging import orchestrator_info_pb2
 
 _TEST_AGENT_ID = "fake_agent_id_for_test"
 _TEST_TASK_ID = "fake_task_id_for_test"
@@ -1707,6 +1708,171 @@ class EpisodicLoggerTest(parameterized.TestCase):
     )
     # Note: the logger does not validate that the last timestep is LAST.
     logger.write()
+    logger.stop()
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="dict_value",
+          policy_extra={"model_input": {"query_start_time_ns": 123}},
+          expected_error_message=(
+              "Unsupported policy_extra value for key 'model_input'"
+          ),
+      ),
+      dict(
+          testcase_name="object_array_with_dict",
+          policy_extra={"model_input": np.array({"a": 1}, dtype=object)},
+          expected_error_message=(
+              "Unsupported policy_extra value for key 'model_input'"
+          ),
+      ),
+      dict(
+          testcase_name="multidim_string_array",
+          policy_extra={"tags": np.array(["a", "b"])},
+          expected_error_message=(
+              "Unsupported policy_extra value for key 'tags'"
+          ),
+      ),
+      dict(
+          testcase_name="unsupported_bool_dtype",
+          policy_extra={"flag": np.array(True, dtype=bool)},
+          expected_error_message=(
+              "Unsupported policy_extra value for key 'flag'"
+          ),
+      ),
+  )
+  def test_unsupported_policy_extra_value_raises_type_error(
+      self,
+      policy_extra: Mapping[str, Any],
+      expected_error_message: str,
+  ):
+    timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward=specs.Array(shape=(), dtype=np.float32),
+        discount=specs.Array(shape=(), dtype=np.float32),
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "task_instruction": specs.StringArray(shape=(), name="task_instruction"),  # pyrefly: ignore[bad-assignment]
+            "feature1": specs.Array(shape=(4,), dtype=np.float32),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+    action_spec = specs.BoundedArray(
+        shape=(5,),
+        dtype=np.float32,
+        minimum=np.array([-1.0, -2.0, -1.0, -2.0, 0.0], dtype=np.float32),
+        maximum=np.array([1.0, 1.0, 2.0, 3.0, 1.0], dtype=np.float32),
+    )
+
+    logger = episodic_logger.EpisodicLogger.create(
+        episodic_logger.EpisodicLoggerConfig(
+            agent_id=_TEST_AGENT_ID,
+            task_id=_TEST_TASK_ID,
+            output_directory=self._episode_path.full_path,
+            action_spec=action_spec,
+            timestep_spec=timestep_spec,
+            image_observation_keys=[],
+            proprioceptive_observation_keys=["feature1"],
+            policy_extra_spec={},
+            validate_data_with_spec=False,
+        )
+    )
+
+    initial_timestep = self._generate_timestep(
+        timestep_spec, dm_env.StepType.FIRST
+    )
+    logger.reset(initial_timestep)
+
+    next_timestep = self._generate_timestep(timestep_spec, dm_env.StepType.MID)
+    action = specs_utils.valid_value_for_spec(action_spec)
+
+    with self.assertRaisesRegex(TypeError, re.escape(expected_error_message)):
+      logger.record_action_and_next_timestep(
+          action=action,
+          next_timestep=next_timestep,
+          policy_extra=policy_extra,
+      )
+    logger.stop()
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="missing_key_on_subsequent_step",
+          first_policy_extra={
+              "inference_sent": np.array(1, dtype=np.uint8),
+              "model_input": np.array("{}", dtype=object),
+          },
+          second_policy_extra={
+              "inference_sent": np.array(0, dtype=np.uint8),
+          },
+      ),
+      dict(
+          testcase_name="extra_key_on_subsequent_step",
+          first_policy_extra={
+              "inference_sent": np.array(0, dtype=np.uint8),
+          },
+          second_policy_extra={
+              "inference_sent": np.array(1, dtype=np.uint8),
+              "model_input": np.array("{}", dtype=object),
+          },
+      ),
+  )
+  def test_inconsistent_policy_extra_keys_across_steps_raises_value_error(
+      self,
+      first_policy_extra: Mapping[str, Any],
+      second_policy_extra: Mapping[str, Any],
+  ):
+    timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward=specs.Array(shape=(), dtype=np.float32),
+        discount=specs.Array(shape=(), dtype=np.float32),
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "task_instruction": specs.StringArray(shape=(), name="task_instruction"),  # pyrefly: ignore[bad-assignment]
+            "feature1": specs.Array(shape=(4,), dtype=np.float32),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+    action_spec = specs.BoundedArray(
+        shape=(5,),
+        dtype=np.float32,
+        minimum=np.array([-1.0, -2.0, -1.0, -2.0, 0.0], dtype=np.float32),
+        maximum=np.array([1.0, 1.0, 2.0, 3.0, 1.0], dtype=np.float32),
+    )
+
+    logger = episodic_logger.EpisodicLogger.create(
+        episodic_logger.EpisodicLoggerConfig(
+            agent_id=_TEST_AGENT_ID,
+            task_id=_TEST_TASK_ID,
+            output_directory=self._episode_path.full_path,
+            action_spec=action_spec,
+            timestep_spec=timestep_spec,
+            image_observation_keys=[],
+            proprioceptive_observation_keys=["feature1"],
+            policy_extra_spec={},
+            validate_data_with_spec=False,
+        )
+    )
+
+    initial_timestep = self._generate_timestep(
+        timestep_spec, dm_env.StepType.FIRST
+    )
+    logger.reset(initial_timestep)
+
+    action = specs_utils.valid_value_for_spec(action_spec)
+    logger.record_action_and_next_timestep(
+        action=action,
+        next_timestep=self._generate_timestep(
+            timestep_spec, dm_env.StepType.MID
+        ),
+        policy_extra=first_policy_extra,
+    )
+
+    with self.assertRaisesRegex(
+        ValueError,
+        "policy_extra keys must be consistent across all steps in an episode",
+    ):
+      logger.record_action_and_next_timestep(
+          action=action,
+          next_timestep=self._generate_timestep(
+              timestep_spec, dm_env.StepType.LAST
+          ),
+          policy_extra=second_policy_extra,
+      )
     logger.stop()
 
   def test_writing_multiple_episodes_can_be_read_correctly(self):
@@ -3582,6 +3748,515 @@ class EpisodicLoggerTest(parameterized.TestCase):
             err_msg=f"Image mismatch at timestep {idx}",
         )
 
+  def test_single_file_episode_writes_one_file_and_feature_group_label(self):
+    timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward=specs.Array(shape=(), dtype=np.float32),
+        discount=specs.Array(shape=(), dtype=np.float32),
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "task_instruction": specs.StringArray(
+                shape=(), name="task_instruction"
+            ),  # pyrefly: ignore[bad-assignment]
+            _TEST_PROPRIO_KEY: specs.Array(shape=(14,), dtype=np.float64),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+    action_spec = specs.BoundedArray(
+        shape=(5,),
+        dtype=np.float32,
+        minimum=np.array([-1.0, -2.0, -1.0, -2.0, 0.0], dtype=np.float32),
+        maximum=np.array([1.0, 1.0, 2.0, 3.0, 1.0], dtype=np.float32),
+    )
+
+    logger = episodic_logger.EpisodicLogger.create(
+        episodic_logger.EpisodicLoggerConfig(
+            agent_id=_TEST_AGENT_ID,
+            task_id=_TEST_TASK_ID,
+            output_directory=self._episode_path.full_path,
+            action_spec=action_spec,
+            timestep_spec=timestep_spec,
+            image_observation_keys=[],
+            proprioceptive_observation_keys=[_TEST_PROPRIO_KEY],
+            policy_extra_spec={},
+            single_file_episode_feature_group="test_feature_group",
+        )
+    )
+
+    logger.reset(self._generate_timestep(timestep_spec, dm_env.StepType.FIRST))
+    for _ in range(3):
+      logger.record_action_and_next_timestep(
+          action=specs_utils.valid_value_for_spec(action_spec),
+          next_timestep=self._generate_timestep(
+              timestep_spec, dm_env.StepType.MID
+          ),
+          policy_extra={},
+      )
+    logger.record_action_and_next_timestep(
+        action=specs_utils.valid_value_for_spec(action_spec),
+        next_timestep=self._generate_timestep(
+            timestep_spec, dm_env.StepType.LAST
+        ),
+        policy_extra={},
+    )
+    logger.write()
+    logger.stop()
+
+    episode_paths = glob.glob(
+        os.path.join(self._episode_path.full_path, "*", "*", "*", "*.mcap")
+    )
+    self.assertLen(episode_paths, 1)
+
+    sessions = mcap_parser_utils.read_session_proto_data(
+        self._episode_path.full_path, constants.SESSION_TOPIC_NAME
+    )
+    self.assertLen(sessions, 1)
+    labels_by_key = {l.key: l.label_value for l in sessions[0].labels}
+    self.assertIn(
+        constants.SINGLE_FILE_EPISODE_FEATURE_GROUP_LABEL_KEY, labels_by_key
+    )
+    self.assertEqual(
+        labels_by_key[
+            constants.SINGLE_FILE_EPISODE_FEATURE_GROUP_LABEL_KEY
+        ].string_value,
+        "test_feature_group",
+    )
+    self.assertEqual(labels_by_key["number_of_timesteps"].number_value, 5)
+    self.assertNotIn(
+        constants.SINGLE_FILE_EPISODE_OVERFLOW_LABEL_KEY, labels_by_key
+    )
+
+  def test_single_file_episode_flush_mid_episode_keeps_single_file(self):
+    timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward=specs.Array(shape=(), dtype=np.float32),
+        discount=specs.Array(shape=(), dtype=np.float32),
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "task_instruction": specs.StringArray(
+                shape=(), name="task_instruction"
+            ),  # pyrefly: ignore[bad-assignment]
+            _TEST_PROPRIO_KEY: specs.Array(shape=(14,), dtype=np.float64),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+    action_spec = specs.BoundedArray(
+        shape=(5,),
+        dtype=np.float32,
+        minimum=np.array([-1.0, -2.0, -1.0, -2.0, 0.0], dtype=np.float32),
+        maximum=np.array([1.0, 1.0, 2.0, 3.0, 1.0], dtype=np.float32),
+    )
+
+    logger = episodic_logger.EpisodicLogger.create(
+        episodic_logger.EpisodicLoggerConfig(
+            agent_id=_TEST_AGENT_ID,
+            task_id=_TEST_TASK_ID,
+            output_directory=self._episode_path.full_path,
+            action_spec=action_spec,
+            timestep_spec=timestep_spec,
+            image_observation_keys=[],
+            proprioceptive_observation_keys=[_TEST_PROPRIO_KEY],
+            policy_extra_spec={},
+            batch_size=2,
+            single_file_episode_feature_group="test_feature_group",
+        )
+    )
+
+    expected_timesteps = []
+    first_ts = self._generate_timestep(timestep_spec, dm_env.StepType.FIRST)
+    expected_timesteps.append(first_ts)
+    logger.reset(first_ts)
+
+    for _ in range(2):
+      mid_ts = self._generate_timestep(timestep_spec, dm_env.StepType.MID)
+      expected_timesteps.append(mid_ts)
+      logger.record_action_and_next_timestep(
+          action=specs_utils.valid_value_for_spec(action_spec),
+          next_timestep=mid_ts,
+          policy_extra={},
+      )
+
+    # Batch 1 has been enqueued; flush mid-episode without closing shard0.
+    logger.flush()
+
+    mid_ts = self._generate_timestep(timestep_spec, dm_env.StepType.MID)
+    expected_timesteps.append(mid_ts)
+    logger.record_action_and_next_timestep(
+        action=specs_utils.valid_value_for_spec(action_spec),
+        next_timestep=mid_ts,
+        policy_extra={},
+    )
+    last_ts = self._generate_timestep(timestep_spec, dm_env.StepType.LAST)
+    expected_timesteps.append(last_ts)
+    logger.record_action_and_next_timestep(
+        action=specs_utils.valid_value_for_spec(action_spec),
+        next_timestep=last_ts,
+        policy_extra={},
+    )
+
+    logger.write()
+    logger.stop()
+
+    episode_paths = glob.glob(
+        os.path.join(self._episode_path.full_path, "*", "*", "*", "*.mcap")
+    )
+    self.assertLen(episode_paths, 1)
+
+    mcap_proto_data = mcap_parser_utils.read_proto_data(
+        self._episode_path.full_path,
+        constants.TIMESTEP_TOPIC_NAME,
+        constants.ACTION_TOPIC_NAME,
+        constants.POLICY_EXTRA_TOPIC_NAME,
+    )
+    self.assertLen(mcap_proto_data.timesteps, len(expected_timesteps))
+    timesteps, _, _ = mcap_parser_utils.parse_examples_to_dm_env_types(
+        timestep_spec,
+        action_spec,
+        {},
+        mcap_proto_data.timesteps,
+        mcap_proto_data.actions,
+        mcap_proto_data.policy_extra,
+        constants.STEP_TYPE_KEY,
+        constants.OBSERVATION_KEY_PREFIX,
+        constants.REWARD_KEY,
+        constants.DISCOUNT_KEY,
+        constants.ACTION_KEY_PREFIX,
+        constants.POLICY_EXTRA_PREFIX,
+    )
+    for idx, expected_ts in enumerate(expected_timesteps):
+      self._assert_timestep_is_close(timesteps[idx], expected_ts)
+
+    sessions = mcap_parser_utils.read_session_proto_data(
+        self._episode_path.full_path, constants.SESSION_TOPIC_NAME
+    )
+    self.assertLen(sessions, 1)
+    labels_by_key = {l.key: l.label_value for l in sessions[0].labels}
+    self.assertEqual(
+        labels_by_key[
+            constants.SINGLE_FILE_EPISODE_FEATURE_GROUP_LABEL_KEY
+        ].string_value,
+        "test_feature_group",
+    )
+    self.assertEqual(labels_by_key["number_of_timesteps"].number_value, 5)
+
+  def test_single_file_episode_overflow_sets_overflow_label(self):
+    timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward=specs.Array(shape=(), dtype=np.float32),
+        discount=specs.Array(shape=(), dtype=np.float32),
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "task_instruction": specs.StringArray(
+                shape=(), name="task_instruction"
+            ),  # pyrefly: ignore[bad-assignment]
+            _TEST_PROPRIO_KEY: specs.Array(shape=(14,), dtype=np.float64),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+    action_spec = specs.BoundedArray(
+        shape=(5,),
+        dtype=np.float32,
+        minimum=np.array([-1.0, -2.0, -1.0, -2.0, 0.0], dtype=np.float32),
+        maximum=np.array([1.0, 1.0, 2.0, 3.0, 1.0], dtype=np.float32),
+    )
+
+    logger = episodic_logger.EpisodicLogger.create(
+        episodic_logger.EpisodicLoggerConfig(
+            agent_id=_TEST_AGENT_ID,
+            task_id=_TEST_TASK_ID,
+            output_directory=self._episode_path.full_path,
+            action_spec=action_spec,
+            timestep_spec=timestep_spec,
+            image_observation_keys=[],
+            proprioceptive_observation_keys=[_TEST_PROPRIO_KEY],
+            policy_extra_spec={},
+            single_file_episode_feature_group="test_feature_group",
+            single_file_episode_max_bytes=50,
+        )
+    )
+
+    logger.reset(self._generate_timestep(timestep_spec, dm_env.StepType.FIRST))
+    for _ in range(10):
+      logger.record_action_and_next_timestep(
+          action=specs_utils.valid_value_for_spec(action_spec),
+          next_timestep=self._generate_timestep(
+              timestep_spec, dm_env.StepType.MID
+          ),
+          policy_extra={},
+      )
+    logger.record_action_and_next_timestep(
+        action=specs_utils.valid_value_for_spec(action_spec),
+        next_timestep=self._generate_timestep(
+            timestep_spec, dm_env.StepType.LAST
+        ),
+        policy_extra={},
+    )
+    logger.write()
+    logger.stop()
+
+    episode_paths = glob.glob(
+        os.path.join(self._episode_path.full_path, "*", "*", "*", "*.mcap")
+    )
+    self.assertGreater(len(episode_paths), 1)
+
+    sessions = mcap_parser_utils.read_session_proto_data(
+        self._episode_path.full_path, constants.SESSION_TOPIC_NAME
+    )
+    self.assertLen(sessions, 1)
+    labels_by_key = {l.key: l.label_value for l in sessions[0].labels}
+    self.assertNotIn(
+        constants.SINGLE_FILE_EPISODE_FEATURE_GROUP_LABEL_KEY, labels_by_key
+    )
+    self.assertIn(
+        constants.SINGLE_FILE_EPISODE_OVERFLOW_LABEL_KEY, labels_by_key
+    )
+    overflow_val = labels_by_key[
+        constants.SINGLE_FILE_EPISODE_OVERFLOW_LABEL_KEY
+    ]
+    self.assertEqual(overflow_val.WhichOneof("kind"), "bool_value")
+    self.assertTrue(overflow_val.bool_value)
+
+  def test_single_file_episode_callable_alternating_and_orchestrator_priority(
+      self,
+  ):
+    timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward=specs.Array(shape=(), dtype=np.float32),
+        discount=specs.Array(shape=(), dtype=np.float32),
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "task_instruction": specs.StringArray(
+                shape=(), name="task_instruction"
+            ),  # pyrefly: ignore[bad-assignment]
+            _TEST_PROPRIO_KEY: specs.Array(shape=(14,), dtype=np.float64),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+    action_spec = specs.BoundedArray(
+        shape=(5,),
+        dtype=np.float32,
+        minimum=np.array([-1.0, -2.0, -1.0, -2.0, 0.0], dtype=np.float32),
+        maximum=np.array([1.0, 1.0, 2.0, 3.0, 1.0], dtype=np.float32),
+    )
+    single_file_dir = self.create_tempdir()
+    state: dict[str, Any] = {
+        "feature_group": "very_urgent_evals_v0",
+        "priority": "very urgent",
+    }
+
+    logger = episodic_logger.EpisodicLogger.create(
+        episodic_logger.EpisodicLoggerConfig(
+            agent_id=_TEST_AGENT_ID,
+            task_id=_TEST_TASK_ID,
+            output_directory=self._episode_path.full_path,
+            single_file_episode_output_directory=single_file_dir.full_path,
+            action_spec=action_spec,
+            timestep_spec=timestep_spec,
+            image_observation_keys=[],
+            proprioceptive_observation_keys=[_TEST_PROPRIO_KEY],
+            policy_extra_spec={},
+            single_file_episode_feature_group=lambda: state["feature_group"],
+            metadata_config=session_metadata_lib.SessionMetadataConfig(
+                orchestrator_info_provider=lambda: (
+                    orchestrator_info_pb2.OrchestratorInfo(
+                        robot_job_id="job_1",
+                        robot_job_priority=state["priority"],
+                    )
+                )
+            ),
+        )
+    )
+
+    def _record_short_episode():
+      logger.reset(
+          self._generate_timestep(timestep_spec, dm_env.StepType.FIRST)
+      )
+      logger.record_action_and_next_timestep(
+          action=specs_utils.valid_value_for_spec(action_spec),
+          next_timestep=self._generate_timestep(
+              timestep_spec, dm_env.StepType.LAST
+          ),
+          policy_extra={},
+      )
+      logger.write()
+
+    # Episode 1: single-file episode.
+    _record_short_episode()
+    # Episode 2: standard episode (callable returns None).
+    state["feature_group"] = None
+    state["priority"] = "normal"
+    _record_short_episode()
+    # Episode 3: single-file episode again with whitespace-padded feature group.
+    state["feature_group"] = "  urgent_fg_v2  "
+    state["priority"] = "very urgent"
+    _record_short_episode()
+    logger.stop()
+
+    single_file_mcaps = glob.glob(
+        os.path.join(single_file_dir.full_path, "*", "*", "*", "*.mcap")
+    )
+    standard_mcaps = glob.glob(
+        os.path.join(self._episode_path.full_path, "*", "*", "*", "*.mcap")
+    )
+    self.assertLen(single_file_mcaps, 2)
+    self.assertLen(standard_mcaps, 1)
+
+    single_file_sessions = mcap_parser_utils.read_session_proto_data(
+        single_file_dir.full_path, constants.SESSION_TOPIC_NAME
+    )
+    self.assertLen(single_file_sessions, 2)
+    seen_fgs = set()
+    for session in single_file_sessions:
+      labels = {l.key: l.label_value for l in session.labels}
+      seen_fgs.add(
+          labels[
+              constants.SINGLE_FILE_EPISODE_FEATURE_GROUP_LABEL_KEY
+          ].string_value
+      )
+      self.assertEqual(
+          session.orchestrator_info.robot_job_priority,
+          "very urgent",
+      )
+    self.assertEqual(seen_fgs, {"very_urgent_evals_v0", "urgent_fg_v2"})
+
+    standard_sessions = mcap_parser_utils.read_session_proto_data(
+        self._episode_path.full_path, constants.SESSION_TOPIC_NAME
+    )
+    self.assertLen(standard_sessions, 1)
+    std_labels = {l.key: l.label_value for l in standard_sessions[0].labels}
+    self.assertNotIn(
+        constants.SINGLE_FILE_EPISODE_FEATURE_GROUP_LABEL_KEY, std_labels
+    )
+    self.assertNotIn(
+        constants.SINGLE_FILE_EPISODE_OVERFLOW_LABEL_KEY, std_labels
+    )
+    self.assertEqual(
+        standard_sessions[0].orchestrator_info.robot_job_priority,
+        "normal",
+    )
+
+  def test_single_file_episode_callable_exception_falls_back_to_standard(self):
+    timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward=specs.Array(shape=(), dtype=np.float32),
+        discount=specs.Array(shape=(), dtype=np.float32),
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "task_instruction": specs.StringArray(
+                shape=(), name="task_instruction"
+            ),  # pyrefly: ignore[bad-assignment]
+            _TEST_PROPRIO_KEY: specs.Array(shape=(14,), dtype=np.float64),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+    action_spec = specs.BoundedArray(
+        shape=(5,),
+        dtype=np.float32,
+        minimum=np.array([-1.0, -2.0, -1.0, -2.0, 0.0], dtype=np.float32),
+        maximum=np.array([1.0, 1.0, 2.0, 3.0, 1.0], dtype=np.float32),
+    )
+    single_file_dir = self.create_tempdir()
+
+    def _raising_callable() -> str | None:
+      raise RuntimeError("transient orchestrator lookup error")
+
+    logger = episodic_logger.EpisodicLogger.create(
+        episodic_logger.EpisodicLoggerConfig(
+            agent_id=_TEST_AGENT_ID,
+            task_id=_TEST_TASK_ID,
+            output_directory=self._episode_path.full_path,
+            single_file_episode_output_directory=single_file_dir.full_path,
+            action_spec=action_spec,
+            timestep_spec=timestep_spec,
+            image_observation_keys=[],
+            proprioceptive_observation_keys=[_TEST_PROPRIO_KEY],
+            policy_extra_spec={},
+            single_file_episode_feature_group=_raising_callable,
+        )
+    )
+    logger.reset(self._generate_timestep(timestep_spec, dm_env.StepType.FIRST))
+    logger.record_action_and_next_timestep(
+        action=specs_utils.valid_value_for_spec(action_spec),
+        next_timestep=self._generate_timestep(
+            timestep_spec, dm_env.StepType.LAST
+        ),
+        policy_extra={},
+    )
+    logger.write()
+    logger.stop()
+
+    self.assertEmpty(
+        glob.glob(
+            os.path.join(single_file_dir.full_path, "*", "*", "*", "*.mcap")
+        )
+    )
+    standard_sessions = mcap_parser_utils.read_session_proto_data(
+        self._episode_path.full_path, constants.SESSION_TOPIC_NAME
+    )
+    self.assertLen(standard_sessions, 1)
+    std_labels = {l.key: l.label_value for l in standard_sessions[0].labels}
+    self.assertNotIn(
+        constants.SINGLE_FILE_EPISODE_FEATURE_GROUP_LABEL_KEY, std_labels
+    )
+
+  def test_single_file_episode_callable_overflow_sets_overflow_label(self):
+    timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward=specs.Array(shape=(), dtype=np.float32),
+        discount=specs.Array(shape=(), dtype=np.float32),
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "task_instruction": specs.StringArray(
+                shape=(), name="task_instruction"
+            ),  # pyrefly: ignore[bad-assignment]
+            _TEST_PROPRIO_KEY: specs.Array(shape=(14,), dtype=np.float64),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+    action_spec = specs.BoundedArray(
+        shape=(5,),
+        dtype=np.float32,
+        minimum=np.array([-1.0, -2.0, -1.0, -2.0, 0.0], dtype=np.float32),
+        maximum=np.array([1.0, 1.0, 2.0, 3.0, 1.0], dtype=np.float32),
+    )
+    single_file_dir = self.create_tempdir()
+
+    logger = episodic_logger.EpisodicLogger.create(
+        episodic_logger.EpisodicLoggerConfig(
+            agent_id=_TEST_AGENT_ID,
+            task_id=_TEST_TASK_ID,
+            output_directory=self._episode_path.full_path,
+            single_file_episode_output_directory=single_file_dir.full_path,
+            action_spec=action_spec,
+            timestep_spec=timestep_spec,
+            image_observation_keys=[],
+            proprioceptive_observation_keys=[_TEST_PROPRIO_KEY],
+            policy_extra_spec={},
+            single_file_episode_feature_group=lambda: "test_feature_group",
+            single_file_episode_max_bytes=50,
+        )
+    )
+    logger.reset(self._generate_timestep(timestep_spec, dm_env.StepType.FIRST))
+    for _ in range(10):
+      logger.record_action_and_next_timestep(
+          action=specs_utils.valid_value_for_spec(action_spec),
+          next_timestep=self._generate_timestep(
+              timestep_spec, dm_env.StepType.MID
+          ),
+          policy_extra={},
+      )
+    logger.record_action_and_next_timestep(
+        action=specs_utils.valid_value_for_spec(action_spec),
+        next_timestep=self._generate_timestep(
+            timestep_spec, dm_env.StepType.LAST
+        ),
+        policy_extra={},
+    )
+    logger.write()
+    logger.stop()
+
+    sessions = mcap_parser_utils.read_session_proto_data(
+        single_file_dir.full_path, constants.SESSION_TOPIC_NAME
+    )
+    self.assertLen(sessions, 1)
+    labels_by_key = {l.key: l.label_value for l in sessions[0].labels}
+    self.assertNotIn(
+        constants.SINGLE_FILE_EPISODE_FEATURE_GROUP_LABEL_KEY, labels_by_key
+    )
+    self.assertTrue(
+        labels_by_key[
+            constants.SINGLE_FILE_EPISODE_OVERFLOW_LABEL_KEY
+        ].bool_value
+    )
+
 
 class EpisodicLoggerConfigSanitizationTest(parameterized.TestCase):
 
@@ -3663,6 +4338,138 @@ class EpisodicLoggerConfigSanitizationTest(parameterized.TestCase):
     logger.set_task_id(" new_task ")
     self.assertEqual(logger._task_id, "new_task")
     logger.stop()
+
+  def test_single_file_episode_config_defaults_and_whitespace(self):
+    timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward=specs.Array(shape=(), dtype=np.float32),
+        discount=specs.Array(shape=(), dtype=np.float32),
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "task_instruction": specs.StringArray(
+                shape=(), name="task_instruction"
+            ),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+    action_spec = specs.BoundedArray(
+        shape=(1,), dtype=np.float32, minimum=-1.0, maximum=1.0
+    )
+
+    regular_config = episodic_logger.EpisodicLoggerConfig(
+        agent_id="test_agent",
+        task_id="test_task",
+        output_directory="/tmp/test",
+        image_observation_keys=[],
+        proprioceptive_observation_keys=[],
+        timestep_spec=timestep_spec,
+        action_spec=action_spec,
+        policy_extra_spec={},
+    )
+    self.assertIsNone(regular_config.file_shard_size_limit_bytes)
+
+    single_file_config = episodic_logger.EpisodicLoggerConfig(
+        agent_id="test_agent",
+        task_id="test_task",
+        output_directory="/tmp/test",
+        image_observation_keys=[],
+        proprioceptive_observation_keys=[],
+        timestep_spec=timestep_spec,
+        action_spec=action_spec,
+        policy_extra_spec={},
+        single_file_episode_feature_group="  test_fg  ",
+    )
+    self.assertEqual(
+        single_file_config.single_file_episode_feature_group, "test_fg"
+    )
+    self.assertIsNone(single_file_config.file_shard_size_limit_bytes)
+
+    callable_config = episodic_logger.EpisodicLoggerConfig(
+        agent_id="test_agent",
+        task_id="test_task",
+        output_directory="/tmp/test",
+        single_file_episode_output_directory="  /tmp/single_file  ",
+        image_observation_keys=[],
+        proprioceptive_observation_keys=[],
+        timestep_spec=timestep_spec,
+        action_spec=action_spec,
+        policy_extra_spec={},
+        single_file_episode_feature_group=lambda: "test_fg",
+    )
+    self.assertEqual(
+        callable_config.single_file_episode_output_directory,
+        "/tmp/single_file",
+    )
+    self.assertIsNone(callable_config.file_shard_size_limit_bytes)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="explicit_shard_limit_custom",
+          feature_group="test_fg",
+          shard_limit=1024,
+          max_bytes=constants.DEFAULT_SINGLE_FILE_EPISODE_MAX_BYTES,
+      ),
+      dict(
+          testcase_name="explicit_shard_limit_equal_to_default",
+          feature_group="test_fg",
+          shard_limit=constants.DEFAULT_FILE_SHARD_SIZE_LIMIT_BYTES,
+          max_bytes=constants.DEFAULT_SINGLE_FILE_EPISODE_MAX_BYTES,
+      ),
+      dict(
+          testcase_name="empty_feature_group",
+          feature_group="",
+          shard_limit=None,
+          max_bytes=constants.DEFAULT_SINGLE_FILE_EPISODE_MAX_BYTES,
+      ),
+      dict(
+          testcase_name="whitespace_only_feature_group",
+          feature_group="   ",
+          shard_limit=None,
+          max_bytes=constants.DEFAULT_SINGLE_FILE_EPISODE_MAX_BYTES,
+      ),
+      dict(
+          testcase_name="non_positive_max_bytes",
+          feature_group="test_fg",
+          shard_limit=None,
+          max_bytes=0,
+      ),
+      dict(
+          testcase_name="explicit_shard_limit_with_callable",
+          feature_group=lambda: "test_fg",
+          shard_limit=1024,
+          max_bytes=constants.DEFAULT_SINGLE_FILE_EPISODE_MAX_BYTES,
+      ),
+  )
+  def test_single_file_episode_invalid_config_raises(
+      self, feature_group, shard_limit, max_bytes
+  ):
+    kwargs: dict[str, Any] = dict(
+        agent_id="test_agent",
+        task_id="test_task",
+        output_directory="/tmp/test",
+        image_observation_keys=[],
+        proprioceptive_observation_keys=[],
+        timestep_spec=gdmr_types.TimeStepSpec(
+            step_type=gdmr_types.STEP_TYPE_SPEC,
+            reward=specs.Array(shape=(), dtype=np.float32),
+            discount=specs.Array(shape=(), dtype=np.float32),
+            observation={  # pyrefly: ignore[bad-argument-type]
+                "task_instruction": specs.StringArray(
+                    shape=(), name="task_instruction"
+                ),  # pyrefly: ignore[bad-assignment]
+            },
+        ),
+        action_spec=specs.BoundedArray(
+            shape=(1,), dtype=np.float32, minimum=-1.0, maximum=1.0
+        ),
+        policy_extra_spec={},
+        single_file_episode_feature_group=feature_group,
+        single_file_episode_max_bytes=max_bytes,
+    )
+    if shard_limit is not None:
+      kwargs["file_shard_size_limit_bytes"] = shard_limit
+
+    config = episodic_logger.EpisodicLoggerConfig(**kwargs)
+    with self.assertRaises(ValueError):
+      episodic_logger.EpisodicLogger.create(config)
 
 
 class EpisodicLoggerMockTest(unittest.TestCase):
@@ -3806,6 +4613,216 @@ class EpisodicLoggerMockTest(unittest.TestCase):
     mock_write_batch.assert_called_once_with(logger, last_batch=True)
     mock_writer.finalize_episode.assert_called_once_with("test-write-uuid")
 
+  @mock.patch.object(
+      episodic_logger,
+      "_validate_metadata",
+      autospec=True,
+  )
+  @mock.patch.object(session_manager_lib, "SessionManager", autospec=True)
+  @mock.patch.object(log_writer, "create_log_writer", autospec=True)
+  def test_single_file_episode_passes_max_bytes_and_flushes_in_place(
+      self,
+      mock_create_log_writer,
+      mock_session_manager_cls,
+      mock_validate_metadata,
+  ):
+    del mock_session_manager_cls, mock_validate_metadata
+    mock_writer = mock_create_log_writer.return_value
+
+    dummy_spec = mock.MagicMock()
+    mock_timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward=specs.Array(shape=(), dtype=np.float32),
+        discount=specs.Array(shape=(), dtype=np.float32),
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "instruction": specs.StringArray(shape=(), name="instruction"),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+
+    logger = episodic_logger.EpisodicLogger.create(
+        episodic_logger.EpisodicLoggerConfig(
+            agent_id="test_agent",
+            task_id="test_task",
+            output_directory="/tmp/logs",
+            image_observation_keys=[],
+            proprioceptive_observation_keys=[],
+            timestep_spec=mock_timestep_spec,
+            action_spec=dummy_spec,
+            policy_extra_spec={},
+            single_file_episode_feature_group="test_fg",
+            single_file_episode_max_bytes=123456,
+        )
+    )
+
+    mock_create_log_writer.assert_called_once()
+    writer_config = mock_create_log_writer.call_args.kwargs["config"]
+    self.assertEqual(
+        writer_config.mcap_file_config.file_shard_size_limit_bytes, 123456
+    )
+
+    logger.flush()
+    mock_writer.flush.assert_called_once_with()
+    mock_writer.stop.assert_not_called()
+    mock_writer.start.assert_not_called()
+
+  @mock.patch.object(
+      episodic_logger,
+      "_validate_metadata",
+      autospec=True,
+  )
+  @mock.patch.object(session_manager_lib, "SessionManager", autospec=True)
+  @mock.patch.object(log_writer, "create_log_writer", autospec=True)
+  def test_file_shard_size_limit_resolved_on_writer_config(
+      self,
+      mock_create_log_writer,
+      mock_session_manager_cls,
+      mock_validate_metadata,
+  ):
+    del mock_session_manager_cls, mock_validate_metadata
+    dummy_spec = mock.MagicMock()
+    mock_timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward=specs.Array(shape=(), dtype=np.float32),
+        discount=specs.Array(shape=(), dtype=np.float32),
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "instruction": specs.StringArray(shape=(), name="instruction"),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+
+    episodic_logger.EpisodicLogger.create(
+        episodic_logger.EpisodicLoggerConfig(
+            agent_id="test_agent",
+            task_id="test_task",
+            output_directory="/tmp/logs",
+            image_observation_keys=[],
+            proprioceptive_observation_keys=[],
+            timestep_spec=mock_timestep_spec,
+            action_spec=dummy_spec,
+            policy_extra_spec={},
+        )
+    )
+    default_writer_config = mock_create_log_writer.call_args.kwargs["config"]
+    self.assertEqual(
+        default_writer_config.mcap_file_config.file_shard_size_limit_bytes,
+        constants.DEFAULT_FILE_SHARD_SIZE_LIMIT_BYTES,
+    )
+
+    episodic_logger.EpisodicLogger.create(
+        episodic_logger.EpisodicLoggerConfig(
+            agent_id="test_agent",
+            task_id="test_task",
+            output_directory="/tmp/logs",
+            image_observation_keys=[],
+            proprioceptive_observation_keys=[],
+            timestep_spec=mock_timestep_spec,
+            action_spec=dummy_spec,
+            policy_extra_spec={},
+            file_shard_size_limit_bytes=654321,
+        )
+    )
+    explicit_writer_config = mock_create_log_writer.call_args.kwargs["config"]
+    self.assertEqual(
+        explicit_writer_config.mcap_file_config.file_shard_size_limit_bytes,
+        654321,
+    )
+
+    episodic_logger.EpisodicLogger.create(
+        episodic_logger.EpisodicLoggerConfig(
+            agent_id="test_agent",
+            task_id="test_task",
+            output_directory="/tmp/logs",
+            image_observation_keys=[],
+            proprioceptive_observation_keys=[],
+            timestep_spec=mock_timestep_spec,
+            action_spec=dummy_spec,
+            policy_extra_spec={},
+            single_file_episode_feature_group="test_fg",
+        )
+    )
+    sf_writer_config = mock_create_log_writer.call_args.kwargs["config"]
+    self.assertEqual(
+        sf_writer_config.mcap_file_config.file_shard_size_limit_bytes,
+        constants.DEFAULT_SINGLE_FILE_EPISODE_MAX_BYTES,
+    )
+
+  @mock.patch.object(
+      episodic_logger,
+      "_validate_metadata",
+      autospec=True,
+  )
+  @mock.patch.object(session_manager_lib, "SessionManager", autospec=True)
+  @mock.patch.object(log_writer, "create_log_writer", autospec=True)
+  def test_callable_single_file_episode_flush_and_stop_cover_both_writers(
+      self,
+      mock_create_log_writer,
+      mock_session_manager_cls,
+      mock_validate_metadata,
+  ):
+    del mock_validate_metadata
+    mock_session_manager = mock_session_manager_cls.return_value
+    mock_session_manager.session_started = False
+    standard_writer = mock.create_autospec(log_writer.LogWriter, instance=True)
+    single_file_writer = mock.create_autospec(
+        log_writer.LogWriter, instance=True
+    )
+    mock_create_log_writer.side_effect = [standard_writer, single_file_writer]
+
+    dummy_spec = mock.MagicMock()
+    mock_timestep_spec = gdmr_types.TimeStepSpec(
+        step_type=gdmr_types.STEP_TYPE_SPEC,
+        reward=specs.Array(shape=(), dtype=np.float32),
+        discount=specs.Array(shape=(), dtype=np.float32),
+        observation={  # pyrefly: ignore[bad-argument-type]
+            "instruction": specs.StringArray(shape=(), name="instruction"),  # pyrefly: ignore[bad-assignment]
+        },
+    )
+
+    logger = episodic_logger.EpisodicLogger.create(
+        episodic_logger.EpisodicLoggerConfig(
+            agent_id="test_agent",
+            task_id="test_task",
+            output_directory="/tmp/standard",
+            single_file_episode_output_directory="/tmp/single_file",
+            image_observation_keys=[],
+            proprioceptive_observation_keys=[],
+            timestep_spec=mock_timestep_spec,
+            action_spec=dummy_spec,
+            policy_extra_spec={},
+            single_file_episode_feature_group=lambda: "very_urgent_evals_v0",
+            single_file_episode_max_bytes=654321,
+        )
+    )
+    self.assertEqual(mock_create_log_writer.call_count, 1)
+    std_cfg = mock_create_log_writer.call_args_list[0].kwargs["config"]
+    self.assertEqual(std_cfg.mcap_file_config.output_dir, "/tmp/standard")
+    self.assertEqual(
+        std_cfg.mcap_file_config.file_shard_size_limit_bytes,
+        constants.DEFAULT_FILE_SHARD_SIZE_LIMIT_BYTES,
+    )
+
+    logger.reset(
+        dm_env.TimeStep(
+            step_type=dm_env.StepType.FIRST,
+            reward=np.float32(0.0),
+            discount=np.float32(1.0),
+            observation={"instruction": np.array("pick up")},
+        )
+    )
+    self.assertEqual(mock_create_log_writer.call_count, 2)
+    sf_cfg = mock_create_log_writer.call_args_list[1].kwargs["config"]
+    self.assertEqual(sf_cfg.mcap_file_config.output_dir, "/tmp/single_file")
+    self.assertEqual(
+        sf_cfg.mcap_file_config.file_shard_size_limit_bytes, 654321
+    )
+
+    logger.flush()
+    single_file_writer.flush.assert_called_once_with()
+    standard_writer.stop.assert_called_once_with()
+    standard_writer.start.assert_called_once_with()
+
+    logger.stop()
+    self.assertEqual(standard_writer.stop.call_count, 2)
+    single_file_writer.stop.assert_called_once_with()
 
 if __name__ == "__main__":
   absltest.main()

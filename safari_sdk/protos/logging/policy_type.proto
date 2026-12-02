@@ -20,7 +20,7 @@ option java_multiple_files = true;
 option java_outer_classname = "PolicyTypeProto";
 
 // Proto to respresent the policy type of an episode.
-// Next ID: 7
+// Next ID: 8
 enum PolicyType {
   POLICY_TYPE_UNSPECIFIED = 0;
   // Policy type for teleoperated data collection.
@@ -35,4 +35,6 @@ enum PolicyType {
   POLICY_TYPE_ORCHESTRATED_COLLECTION = 5;
   // Policy type for orchestrated evaluation.
   POLICY_TYPE_ORCHESTRATED_EVALUATION = 6;
+  // Policy type for kinematic replicas and hardware devices of various forms.
+  POLICY_TYPE_HARDWARE_DEVICE = 7;
 }

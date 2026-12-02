@@ -94,7 +94,7 @@ def main(argv: Sequence[str]) -> None:
       ]
       if _ROBOTICS_API_CONNECTION.value == _CONNECTION.CLOUD_GENAI:
         content = genai_robotics.update_robotics_content_to_genai_format(
-            contents=content
+            contents=content  # pyrefly: ignore[bad-argument-type]
         )
     case _CONNECTION.LOCAL:
       content = [

@@ -18,7 +18,6 @@ from collections.abc import Sequence
 import copy
 import dataclasses
 import logging
-import time
 
 import dm_env
 from dm_env import specs
@@ -28,28 +27,12 @@ import numpy as np
 import tree
 from typing_extensions import override
 
-from safari_sdk.model import action_chunk_resampling
 from safari_sdk.model import additional_observations_provider
 from safari_sdk.model import bidi_remote_model_interface
 from safari_sdk.model import constants
 
-
-# Latency metrics reported through the `extra` output. Declared once so that
-# the spec, the populated dict, and the sentinel dict cannot drift apart.
-_LATENCY_METRIC_KEYS = (
-    # Total time from query start to query return on the robot client.
-    'inference_total_ms',
-    # Remote model execution duration inside the cloud backend.
-    'remote_inference_ms',
-    # Pure physical wire transit RTT excluding server compute.
-    'client_wire_transit_ms',
-    # Client workstation CPU processing time (image encode, prep, parsing).
-    'client_processing_ms',
-    # Client CPU time spent JPEG compressing camera observation images.
-    'client_image_encode_ms',
-    # Legacy aggregate non-server overhead (total - remote).
-    'network_overhead_ms',
-)
+# Latency metrics reported through the `extra` output, in milliseconds.
+_LATENCY_METRIC_KEYS = bidi_remote_model_interface.LATENCY_METRIC_KEYS
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -74,15 +57,11 @@ class _InFlightQuery:
 
   Attributes:
     horizon: The streamed `ActionHorizon` returned by `query_model()`.
-    started_at_s: `time.perf_counter()` taken as the query was issued.
-    stats_dict: The latency metrics dictionary built when the first chunk lands.
-    stats_reported: Whether `stats_dict` has been emitted in `extra` after this
-      query became active.
+    stats_reported: Whether latency metrics have been emitted in `extra` for
+      this query.
   """
 
   horizon: bidi_remote_model_interface.ActionHorizon
-  started_at_s: float
-  stats_dict: dict[str, np.ndarray] | None = None
   stats_reported: bool = False
 
 
@@ -101,10 +80,11 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
           additional_observations_provider.AdditionalObservationsProvider
       ] = (),
       robotics_api_connection: constants.RoboticsApiConnectionType = constants.RoboticsApiConnectionType.CLOUD,
-      image_compression_jpeg_quality: int = 95,
+      image_compression_jpeg_quality: int = constants.DEFAULT_JPEG_QUALITY,
       action_conditioning_chunk_length: int | None = None,
       action_conditioning_resample_factor: float | None = None,
       request_timeout: float = 30.0,
+      asynchronous_inference: bool | None = None,
   ):
     """Initializes the evaluation policy.
 
@@ -124,39 +104,88 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
         related to proprioceptive sensors (e.g. joints).
       min_replan_interval: The minimum number of steps to wait before replanning
         the task instruction.
-      inference_mode: Whether to use an async or sync implementation of the
-        policy.
+      inference_mode: Whether to execute streamed chunks incrementally
+        (ASYNCHRONOUS) or wait for the complete response horizon before stepping
+        (SYNCHRONOUS).
       additional_observations_providers: A sequence of providers for additional
         observations.
       robotics_api_connection: Connection type for the Robotics API. Must be
         CLOUD.
       image_compression_jpeg_quality: The JPEG quality for encoding images.
-      action_conditioning_chunk_length: Controls the length of the action chunk
-        that is used to condition the model from the available action chunk when
-        the inference mode is ASYNCHRONOUS. If None, the model will receive all
-        remaining actions not consumed so far from the available action chunk.
-      action_conditioning_resample_factor: A resampling factor applied to the
-        action chunk to be used to condition the next model query. When set and
-        > 1, performs a linear interpolation between the actions in the
-        conditioning chunk to resample them in accordance with the factor
-        specified. (for example, a factor of 2 will effectively select every
-        other action from the conditioning chunk). If None or 1.0, no resampling
-        is performed. Currently only supported in ASYNCHRONOUS mode and must be
-        >= 1.
+      action_conditioning_chunk_length: Number of future actions from the active
+        horizon used to condition overlapped replan queries when
+        `asynchronous_inference=True`. Must be positive when
+        `asynchronous_inference=True`, and `None` when
+        `asynchronous_inference=False`.
+      action_conditioning_resample_factor: Deprecated. Must be None or 1.0. The
+        policy sends the conditioning actions at the rate the robot executes
+        them, so it never resamples them. The argument remains only because the
+        atari policy registry and the omega_star bidi agent still pass it.
       request_timeout: Seconds to wait for each individual response chunk, not
         for the whole request. The policy's own stall backstop is derived from
         this and is deliberately more permissive, so that a slow chunk is
         reported by the model interface rather than by the policy.
+      asynchronous_inference: Whether to enable overlapped asynchronous
+        replanning with action conditioning once `min_replan_interval` actions
+        have been consumed. When `False`, `ASYNCHRONOUS` `inference_mode`
+        streams chunks from a single query until its horizon is exhausted before
+        issuing the next query. When `None` (default), inferred as `True` when
+        `action_conditioning_chunk_length` is provided and `False` otherwise.
 
     Raises:
-      ValueError: `robotics_api_connection` is not CLOUD, or `request_timeout`
-        is not positive.
+      ValueError: `robotics_api_connection` is not CLOUD, `request_timeout` or
+        `min_replan_interval` is not positive,
+        `action_conditioning_resample_factor` is not None or 1.0, or
+        `asynchronous_inference`, `inference_mode`, and
+        `action_conditioning_chunk_length` are inconsistent.
     """
     if robotics_api_connection != constants.RoboticsApiConnectionType.CLOUD:
       raise ValueError(
           'BidiGeminiRoboticsPolicy only supports robotics_api_connection '
           f'{constants.RoboticsApiConnectionType.CLOUD}, but got '
           f'{robotics_api_connection}.'
+      )
+    if min_replan_interval <= 0:
+      raise ValueError(
+          f'min_replan_interval must be positive, got {min_replan_interval}.'
+      )
+    # TODO: Remove `action_conditioning_resample_factor` once the
+    # atari policy registry and the omega_star bidi agent stop passing it.
+    if action_conditioning_resample_factor not in (None, 1.0):
+      raise ValueError(
+          'action_conditioning_resample_factor is deprecated and must be None'
+          f' or 1.0, got {action_conditioning_resample_factor}.'
+      )
+    if asynchronous_inference is None:
+      # TODO: Default asynchronous_inference to False once downstream
+      # policy registries pass asynchronous_inference explicitly.
+      asynchronous_inference = action_conditioning_chunk_length is not None
+    if (
+        asynchronous_inference
+        and inference_mode != constants.InferenceMode.ASYNCHRONOUS
+    ):
+      raise ValueError(
+          'asynchronous_inference=True requires'
+          ' inference_mode=InferenceMode.ASYNCHRONOUS, got'
+          f' {inference_mode}.'
+      )
+    if asynchronous_inference and (
+        action_conditioning_chunk_length is None
+        or action_conditioning_chunk_length <= 0
+    ):
+      raise ValueError(
+          'action_conditioning_chunk_length must be positive when'
+          ' asynchronous_inference=True, got'
+          f' {action_conditioning_chunk_length}.'
+      )
+    if (
+        not asynchronous_inference
+        and action_conditioning_chunk_length is not None
+    ):
+      raise ValueError(
+          'action_conditioning_chunk_length must be None when'
+          ' asynchronous_inference=False, got'
+          f' {action_conditioning_chunk_length}.'
       )
 
     self._model = bidi_remote_model_interface.BidiRemoteModelInterface(
@@ -182,13 +211,6 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
 
     self._min_replan_interval = min_replan_interval
     self._action_conditioning_chunk_length = action_conditioning_chunk_length
-    self._action_conditioning_resample_factor = (
-        action_conditioning_resample_factor or 1.0
-    )
-    if self._action_conditioning_resample_factor < 1.0:
-      raise ValueError(
-          'Only action conditioning resample factor >= 1.0 is supported.'
-      )
 
     self._dummy_state = np.zeros(())
 
@@ -198,6 +220,7 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
     self._timestep_spec: gdmr_types.TimeStepSpec | None = None
 
     self._inference_mode = inference_mode
+    self._asynchronous_inference = asynchronous_inference
     self._initial_state_call_count = 0
     # `_active_query` owns the ActionHorizon currently being executed;
     # `_pending_query` holds a replan query in flight until its first actionable
@@ -266,21 +289,8 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
       state the dummy policy state.
     """
     del prev_state  # Unused.
+    assert self._action_spec is not None
 
-    if self._inference_mode == constants.InferenceMode.ASYNCHRONOUS:
-      self._promote_pending_query_if_ready()
-
-    should_replan = self._should_replan()
-    new_observation = dict(timestep.observation)
-    for provider in self._additional_observations_providers:
-      additional_obs = provider.get_additional_observations(
-          timestep, should_replan
-      )
-      new_observation.update(additional_obs)
-    timestep = timestep._replace(observation=new_observation)
-
-    if 'thinking' in timestep.observation:
-      logging.info('thinking: %s', str(timestep.observation['thinking']))
     if self._inference_mode == constants.InferenceMode.ASYNCHRONOUS:
       action = self._step_async(timestep)
     else:
@@ -388,6 +398,15 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
         if isinstance(spec, specs.StringArray)
     }
     empty_observation.update(non_empty_strings)
+    for key in self._image_observation_keys:
+      if (
+          key in empty_observation
+          and isinstance(empty_observation[key], np.ndarray)
+          and empty_observation[key].dtype == object
+      ):
+        empty_observation[key] = np.zeros(
+            empty_observation[key].shape, dtype=np.uint8
+        )
 
     self._model.reset()
     probe_horizon = self._model.query_model(empty_observation)
@@ -402,27 +421,20 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
       )
     # First axis is the number of actions.
     num_of_actions_per_request = self._spec_probe_actions.shape[0]
-    if (
-        self._inference_mode == constants.InferenceMode.ASYNCHRONOUS
-        and self._action_conditioning_chunk_length is not None
-    ):
+    if self._asynchronous_inference:
+      assert self._action_conditioning_chunk_length is not None
       required_buffer_size = (
-          action_chunk_resampling.resampled_to_min_source_length(
-              resampled_length=self._action_conditioning_chunk_length,
-              resample_factor=self._action_conditioning_resample_factor,
-          )
-          + self._min_replan_interval
+          self._action_conditioning_chunk_length + self._min_replan_interval
       )
       if num_of_actions_per_request < required_buffer_size:
         raise ValueError(
-            'Number of actions per request must be greater than the sum of the'
-            ' action conditioning chunk length (after resampling if needed) and'
-            ' the minimum replan interval. Got'
-            f' {num_of_actions_per_request} actions per request, but'
-            f' require more than {required_buffer_size} actions.'
+            'Number of actions per request must be at least the sum of the'
+            ' action conditioning chunk length and the minimum replan'
+            f' interval. Got {num_of_actions_per_request} actions per request,'
+            f' but require at least {required_buffer_size} actions.'
             ' (Action conditioning chunk length:'
             f' {self._action_conditioning_chunk_length},'
-            ' min replan interval: {self._min_replan_interval})'
+            f' min replan interval: {self._min_replan_interval})'
         )
 
     self._action_spec = gdmr_types.UnboundedArraySpec(
@@ -431,38 +443,60 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
     )
 
   def _promote_pending_query_if_ready(self) -> None:
-    """Promotes `_pending_query` to `_active_query` when actionable or needed."""
+    """Promotes `_pending_query` to `_active_query` when ready."""
     if self._pending_query is None:
       return
-    if self._pending_query.horizon.chunks_received > 0 and (
-        self._pending_query.stats_dict is None
-    ):
-      self._record_query_stats(self._pending_query)
-    # Promote when needed (cold start or active query ran dry) or actionable
-    # (pending query has arrived actions ready to execute past the cursor).
+    if self._active_query is None or self._active_query.horizon.is_exhausted:
+      self._active_query = self._pending_query
+      self._pending_query = None
+      return
+    assert self._action_conditioning_chunk_length is not None
     if (
-        self._active_query is None
-        or self._active_query.horizon.is_exhausted
-        or self._pending_query.horizon.has_arrived_actions()
+        self._pending_query.horizon.has_arrived_actions()
+        and self._pending_query.horizon.actions_consumed()
+        >= self._action_conditioning_chunk_length
     ):
       self._active_query = self._pending_query
       self._pending_query = None
 
+  def _ready_for_async_inference(self) -> bool:
+    """Returns whether an overlapped replan query can be issued now.
+
+    Only meaningful when `asynchronous_inference=True`. The active query must
+    have consumed at least `min_replan_interval` actions and still hold at least
+    `action_conditioning_chunk_length` arrived actions that have not been
+    executed, which become the conditioning chunk of the new query.
+    """
+    if self._active_query is None or self._active_query.horizon.is_exhausted:
+      return False
+    if (
+        self._active_query.horizon.actions_consumed()
+        < self._min_replan_interval
+    ):
+      return False
+    assert self._action_conditioning_chunk_length is not None
+    return (
+        self._active_query.horizon.available_actions_count
+        >= self._action_conditioning_chunk_length
+    )
+
   def _should_replan(self) -> bool:
     """Returns whether the policy should replan."""
     assert self._action_spec is not None
-    # Has pending query.
-    if self._pending_query:
+    if self._pending_query is not None:
       return False
-    # Initial state.
-    if self._active_query is None:
+    if self._active_query is None or self._active_query.horizon.is_exhausted:
       return True
-    # Should refresh with actions generated from a newer observation.
-    return (
-        self._active_query.horizon.is_exhausted
-        or self._active_query.horizon.actions_consumed()
-        >= self._min_replan_interval
-    )
+    if self._inference_mode == constants.InferenceMode.SYNCHRONOUS:
+      return (
+          self._active_query.horizon.actions_consumed()
+          >= self._min_replan_interval
+      )
+    if self._asynchronous_inference:
+      return self._ready_for_async_inference()
+    # Without overlapped replanning, ASYNCHRONOUS mode replans only once the
+    # active horizon is exhausted, which is handled above.
+    return False
 
   def _step_sync(self, timestep: dm_env.TimeStep) -> np.ndarray:
     """Computes an action from observations."""
@@ -470,19 +504,11 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
     extra = self._get_empty_query_stats_dict()
     inference_sent = False
     if self._should_replan():
-      query_start = time.perf_counter()
       horizon = self._model.query_model(observation)
       horizon.snapshot(wait_until_exhausted=True)
-      extra = self._build_query_stats(
-          (time.perf_counter() - query_start) * 1000.0
-      )
+      extra = self._build_query_stats(horizon)
       self._log_inference_timing(extra)
-      self._active_query = _InFlightQuery(
-          horizon=horizon,
-          started_at_s=query_start,
-          stats_dict=extra,
-          stats_reported=True,
-      )
+      self._active_query = _InFlightQuery(horizon=horizon, stats_reported=True)
       inference_sent = True
 
     assert self._active_query is not None
@@ -502,12 +528,15 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
     observation = timestep.observation
     is_initial_step = timestep.step_type == dm_env.StepType.FIRST
 
+    self._promote_pending_query_if_ready()
+
     inference_sent = False
     if self._should_replan():
       self._pending_query = self._issue_query(observation)
       inference_sent = True
-
-    self._promote_pending_query_if_ready()
+      # Without an active query to finish first (cold start or exhausted
+      # horizon), the new query takes over right away.
+      self._promote_pending_query_if_ready()
 
     if self._active_query is None:
       raise ValueError(
@@ -529,10 +558,8 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
         not self._active_query.stats_reported
         and self._active_query.horizon.chunks_received > 0
     ):
-      if self._active_query.stats_dict is None:
-        self._record_query_stats(self._active_query)
-      if self._active_query.stats_dict is not None:
-        extra = dict(self._active_query.stats_dict)
+      extra = self._build_query_stats(self._active_query.horizon)
+      self._log_inference_timing(extra)
       self._active_query.stats_reported = True
 
     extra['inference_sent'] = np.array(inference_sent, dtype=np.uint8)
@@ -546,27 +573,53 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
 
   def _issue_query(self, observation: dict[str, np.ndarray]) -> _InFlightQuery:
     """Puts a query on the wire and returns its `_InFlightQuery` bundle."""
-    started_at_s = time.perf_counter()
-    return _InFlightQuery(
-        horizon=self._model.query_model(observation),
-        started_at_s=started_at_s,
+    model_input = (
+        self._prepare_model_input_for_async(observation)
+        if self._asynchronous_inference and self._ready_for_async_inference()
+        else observation
     )
-
-  def _record_query_stats(self, query: _InFlightQuery) -> None:
-    """Records the latency of `query` as measured up to now."""
-    stats = self._build_query_stats(
-        (time.perf_counter() - query.started_at_s) * 1000.0
-    )
-    query.stats_dict = stats
-    self._log_inference_timing(stats)
+    return _InFlightQuery(horizon=self._model.query_model(model_input))
 
   def _cleanup_previous_state(self) -> None:
     """Drops any queries left over from the execution that just ended."""
     self._active_query = None
     self._pending_query = None
 
+  def _prepare_model_input_for_async(
+      self,
+      model_input: dict[str, np.ndarray],
+  ) -> dict[str, np.ndarray]:
+    """Attaches action conditioning from the active horizon to `model_input`."""
+    if (
+        self._active_query is None
+        or self._action_conditioning_chunk_length is None
+        or self._action_conditioning_chunk_length <= 0
+    ):
+      raise ValueError(
+          '_prepare_model_input_for_async requires an active query and a'
+          ' positive action_conditioning_chunk_length.'
+      )
+    available_actions = self._active_query.horizon.available_actions()
+    if available_actions.shape[0] < self._action_conditioning_chunk_length:
+      raise ValueError(
+          'Insufficient arrived actions to build conditioning chunk: got'
+          f' {available_actions.shape[0]}, expected at least'
+          f' {self._action_conditioning_chunk_length}.'
+      )
+    # TODO: Consider merging `min_replan_interval` and
+    # `action_conditioning_chunk_length`. With a small `min_replan_interval`,
+    # the available actions after the conditioning chunk are never executed.
+    conditioning_chunk = available_actions[
+        : self._action_conditioning_chunk_length
+    ]
+    model_input_copy = dict(model_input)
+    model_input_copy[constants.CONDITIONING_ENCODED_OBS_KEY] = (
+        conditioning_chunk.tolist()
+    )
+    return model_input_copy
+
   def _build_query_stats(
-      self, query_duration_ms: float
+      self, horizon: bidi_remote_model_interface.ActionHorizon
   ) -> dict[str, np.ndarray]:
     """Returns the latency metrics for the query that just produced a chunk.
 
@@ -574,34 +627,19 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
     repeatedly as chunks stream in.
 
     Args:
-      query_duration_ms: Wall-clock time since the query was issued.
+      horizon: The `ActionHorizon` of the query whose telemetry is reported.
 
     Returns:
-      A dict keyed by `_LATENCY_METRIC_KEYS`. Metrics the backend did not
-      report are filled with the -1.0 sentinel.
+      A dict keyed by `_LATENCY_METRIC_KEYS`. Metrics the telemetry cannot
+      derive yet are filled with the -1.0 sentinel.
     """
-
-    def _to_arr(value: float | None) -> np.ndarray:
-      return np.array(-1.0 if value is None else value, dtype=np.float32)
-
-    telemetry = self._model.get_telemetry()
+    latency_ms = horizon.telemetry.latency_ms()
     return {
-        'inference_total_ms': np.array(query_duration_ms, dtype=np.float32),
-        'remote_inference_ms': _to_arr(
-            telemetry.remote_inference_ms if telemetry else None
-        ),
-        'client_wire_transit_ms': _to_arr(
-            telemetry.wire_transit_ms if telemetry else None
-        ),
-        'client_processing_ms': _to_arr(
-            telemetry.client_processing_ms if telemetry else None
-        ),
-        'client_image_encode_ms': _to_arr(
-            telemetry.client_image_encode_ms if telemetry else None
-        ),
-        'network_overhead_ms': _to_arr(
-            telemetry.network_overhead_ms if telemetry else None
-        ),
+        key: np.array(
+            -1.0 if latency_ms[key] is None else latency_ms[key],
+            dtype=np.float32,
+        )
+        for key in _LATENCY_METRIC_KEYS
     }
 
   def _log_inference_timing(self, stats: dict[str, np.ndarray]) -> None:
@@ -612,11 +650,12 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
     """
     image_encode_ms = float(stats['client_image_encode_ms'])
     logging.info(
-        'Inference: total=%.1fms, remote=%.1fms, wire=%.1fms,'
+        'Inference: total=%.1fms, remote=%.1fms, wire=%.1fms, ping=%.1fms,'
         ' client_proc=%.1fms (img_encode=%s)',
         float(stats['inference_total_ms']),
         float(stats['remote_inference_ms']),
         float(stats['client_wire_transit_ms']),
+        float(stats['server_ping_ms']),
         float(stats['client_processing_ms']),
         'N/A' if image_encode_ms < 0.0 else f'{image_encode_ms:.1f}ms',
     )
@@ -627,10 +666,11 @@ class BidiGeminiRoboticsPolicy(gdmr_policy.Policy[np.ndarray]):
     return {key: sentinel for key in _LATENCY_METRIC_KEYS}
 
   def _get_empty_extra_dict(self) -> dict[str, np.ndarray]:
-    """Returns a dictionary with sentinel extra output metrics."""
+    """Returns a dictionary with sentinel values for every `extra` key."""
     extra = self._get_empty_query_stats_dict()
     extra['inference_sent'] = np.array(0, dtype=np.uint8)
     extra['actions_left'] = np.array(0, dtype=np.int32)
+    extra['action_chunk'] = np.zeros_like(self._spec_probe_actions)
     return extra
 
   @property

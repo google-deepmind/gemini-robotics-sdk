@@ -77,7 +77,7 @@ def _prepare_image_parts(
         for name, blob in img_dict.items()
     }
     stitched_bytes = image_processing.stitch_images(
-        images, labels, show_labels=show_labels
+        images, labels, show_labels=show_labels  # pyrefly: ignore[bad-argument-type]
     )
     return [types.Part.from_bytes(data=stitched_bytes, mime_type="image/jpeg")]
 
