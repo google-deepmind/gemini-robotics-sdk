@@ -480,11 +480,13 @@ class AgentFrameworkConfig:
         ),
         external_controller_port=(
             external_controller_port
-            or agentic_flags.AGENTIC_EXTERNAL_CONTROLLER_PORT.value
+            if external_controller_port is not None
+            else agentic_flags.AGENTIC_EXTERNAL_CONTROLLER_PORT.value
         ),
         publish_logging_events=(
             publish_logging_events
-            or agentic_flags.AGENTIC_PUBLISH_LOGGING_EVENTS.value
+            if publish_logging_events is not None
+            else agentic_flags.AGENTIC_PUBLISH_LOGGING_EVENTS.value
         ),
         external_ui_type=(
             external_ui_type or agentic_flags.AGENTIC_EXTERNAL_UI_TYPE.value
@@ -505,7 +507,11 @@ class AgentFrameworkConfig:
             if run_until_done_time_limit is not None
             else agentic_flags.AGENTIC_RUN_UNTIL_DONE_TIME_LIMIT.value
         ),
-        meow_mode=meow_mode or agentic_flags.AGENTIC_MEOW_MODE.value,
+        meow_mode=(
+            meow_mode
+            if meow_mode is not None
+            else agentic_flags.AGENTIC_MEOW_MODE.value
+        ),
         use_google_search=(
             use_google_search
             if use_google_search is not None
@@ -515,27 +521,34 @@ class AgentFrameworkConfig:
             agent_model_name or agentic_flags.AGENTIC_AGENT_MODEL_NAME.value
         ),
         enable_audio_input=(
-            enable_audio_input or agentic_flags.AGENTIC_ENABLE_AUDIO_INPUT.value
+            enable_audio_input
+            if enable_audio_input is not None
+            else agentic_flags.AGENTIC_ENABLE_AUDIO_INPUT.value
         ),
         enable_audio_output=(
             enable_audio_output
-            or agentic_flags.AGENTIC_ENABLE_AUDIO_OUTPUT.value
+            if enable_audio_output is not None
+            else agentic_flags.AGENTIC_ENABLE_AUDIO_OUTPUT.value
         ),
         handle_audio_on_robot=(
             handle_audio_on_robot
-            or agentic_flags.AGENTIC_HANDLE_AUDIO_ON_ROBOT.value
+            if handle_audio_on_robot is not None
+            else agentic_flags.AGENTIC_HANDLE_AUDIO_ON_ROBOT.value
         ),
         handle_audio_on_gui=(
             handle_audio_on_gui
-            or agentic_flags.AGENTIC_HANDLE_AUDIO_ON_GUI.value
+            if handle_audio_on_gui is not None
+            else agentic_flags.AGENTIC_HANDLE_AUDIO_ON_GUI.value
         ),
         listen_while_speaking=(
             listen_while_speaking
-            or agentic_flags.AGENTIC_LISTEN_WHILE_SPEAKING.value
+            if listen_while_speaking is not None
+            else agentic_flags.AGENTIC_LISTEN_WHILE_SPEAKING.value
         ),
         enable_audio_transcription=(
             enable_audio_transcription
-            or agentic_flags.AGENTIC_ENABLE_AUDIO_TRANSCRIPTION.value
+            if enable_audio_transcription is not None
+            else agentic_flags.AGENTIC_ENABLE_AUDIO_TRANSCRIPTION.value
         ),
         output_audio_voice_name=(
             output_audio_voice_name
@@ -543,25 +556,34 @@ class AgentFrameworkConfig:
         ),
         only_activity_coverage=(
             only_activity_coverage
-            or agentic_flags.AGENTIC_ONLY_ACTIVITY_COVERAGE.value
+            if only_activity_coverage is not None
+            else agentic_flags.AGENTIC_ONLY_ACTIVITY_COVERAGE.value
         ),
         update_vision_after_fr=(
             update_vision_after_fr
-            or agentic_flags.AGENTIC_UPDATE_VISION_AFTER_FR.value
+            if update_vision_after_fr is not None
+            else agentic_flags.AGENTIC_UPDATE_VISION_AFTER_FR.value
         ),
         enable_context_window_compression=(
             enable_context_window_compression
-            or agentic_flags.AGENTIC_ENABLE_CONTEXT_WINDOW_COMPRESSION.value
+            if enable_context_window_compression is not None
+            else agentic_flags.AGENTIC_ENABLE_CONTEXT_WINDOW_COMPRESSION.value
         ),
         gemini_live_image_streaming_interval_seconds=(
             gemini_live_image_streaming_interval_seconds
-            or agentic_flags.AGENTIC_GEMINI_LIVE_IMAGE_STREAMING_INTERVAL_SECONDS.value
+            if gemini_live_image_streaming_interval_seconds is not None
+            else agentic_flags.AGENTIC_GEMINI_LIVE_IMAGE_STREAMING_INTERVAL_SECONDS.value
         ),
         remind_default_api_in_prompt=(
             remind_default_api_in_prompt
-            or agentic_flags.AGENTIC_REMIND_DEFAULT_API_IN_PROMPT.value
+            if remind_default_api_in_prompt is not None
+            else agentic_flags.AGENTIC_REMIND_DEFAULT_API_IN_PROMPT.value
         ),
-        no_chat_mode=(no_chat_mode or agentic_flags.AGENTIC_NO_CHAT_MODE.value),
+        no_chat_mode=(
+            no_chat_mode
+            if no_chat_mode is not None
+            else agentic_flags.AGENTIC_NO_CHAT_MODE.value
+        ),
         reminder_text_list=(
             reminder_text_list
             if reminder_text_list is not None
@@ -574,22 +596,28 @@ class AgentFrameworkConfig:
         ),
         use_language_control=(
             use_language_control
-            or agentic_flags.AGENTIC_USE_LANGUAGE_CONTROL.value
+            if use_language_control is not None
+            else agentic_flags.AGENTIC_USE_LANGUAGE_CONTROL.value
         ),
         use_quiet_autonomy_mode=(
             use_quiet_autonomy_mode
-            or agentic_flags.AGENTIC_USE_QUIET_AUTONOMY_MODE.value
+            if use_quiet_autonomy_mode is not None
+            else agentic_flags.AGENTIC_USE_QUIET_AUTONOMY_MODE.value
         ),
         context_compression_trigger_tokens=(
             context_compression_trigger_tokens
-            or agentic_flags.AGENTIC_CONTEXT_COMPRESSION_TRIGGER_TOKENS.value
+            if context_compression_trigger_tokens is not None
+            else agentic_flags.AGENTIC_CONTEXT_COMPRESSION_TRIGGER_TOKENS.value
         ),
         context_compression_sliding_window_target=(
             context_compression_sliding_window_target
-            or agentic_flags.AGENTIC_CONTEXT_COMPRESSION_SLIDING_WINDOW_TARGET.value
+            if context_compression_sliding_window_target is not None
+            else agentic_flags.AGENTIC_CONTEXT_COMPRESSION_SLIDING_WINDOW_TARGET.value
         ),
         log_gemini_query=(
-            log_gemini_query or agentic_flags.AGENTIC_LOG_GEMINI_QUERY.value
+            log_gemini_query
+            if log_gemini_query is not None
+            else agentic_flags.AGENTIC_LOG_GEMINI_QUERY.value
         ),
         enable_image_stitching=(
             enable_image_stitching
@@ -598,7 +626,8 @@ class AgentFrameworkConfig:
         ),
         show_camera_name_in_stitched_image=(
             show_camera_name_in_stitched_image
-            or agentic_flags.AGENTIC_SHOW_CAMERA_NAME_IN_STITCHED_IMAGE.value
+            if show_camera_name_in_stitched_image is not None
+            else agentic_flags.AGENTIC_SHOW_CAMERA_NAME_IN_STITCHED_IMAGE.value
         ),
         image_stitching_order=(
             image_stitching_order
@@ -612,7 +641,8 @@ class AgentFrameworkConfig:
         ),
         non_streaming_image_pruning_trigger_amount=(
             non_streaming_image_pruning_trigger_amount
-            or agentic_flags.AGENTIC_NON_STREAMING_IMAGE_PRUNING_TRIGGER_AMOUNT.value
+            if non_streaming_image_pruning_trigger_amount is not None
+            else agentic_flags.AGENTIC_NON_STREAMING_IMAGE_PRUNING_TRIGGER_AMOUNT.value
         ),
         non_streaming_image_pruning_target_amount=(
             non_streaming_image_pruning_target_amount
@@ -621,7 +651,8 @@ class AgentFrameworkConfig:
         ),
         non_streaming_image_buffering_interval_seconds=(
             non_streaming_image_buffering_interval_seconds
-            or agentic_flags.AGENTIC_NON_STREAMING_IMAGE_BUFFERING_INTERVAL_SECONDS.value
+            if non_streaming_image_buffering_interval_seconds is not None
+            else agentic_flags.AGENTIC_NON_STREAMING_IMAGE_BUFFERING_INTERVAL_SECONDS.value
         ),
         non_streaming_discard_images_after_turn=(
             non_streaming_discard_images_after_turn
@@ -709,84 +740,112 @@ class AgentFrameworkConfig:
             if enable_bootup_test is not None
             else agentic_flags.AGENTIC_ENABLE_BOOTUP_TEST.value
         ),
-        sd_dry_run=sd_dry_run or agentic_flags.AGENTIC_SD_DRY_RUN.value,
+        sd_dry_run=(
+            sd_dry_run
+            if sd_dry_run is not None
+            else agentic_flags.AGENTIC_SD_DRY_RUN.value
+        ),
         sd_tool_name=sd_tool_name or agentic_flags.AGENTIC_SD_TOOL_NAME.value,
         sd_timeout_seconds=(
-            sd_timeout_seconds or agentic_flags.AGENTIC_SD_TIMEOUT_SECONDS.value
+            sd_timeout_seconds
+            if sd_timeout_seconds is not None
+            else agentic_flags.AGENTIC_SD_TIMEOUT_SECONDS.value
         ),
         sd_model_name=(
             sd_model_name or agentic_flags.AGENTIC_SD_MODEL_NAME.value
         ),
         sd_thinking_budget=(
-            sd_thinking_budget or agentic_flags.AGENTIC_SD_THINKING_BUDGET.value
+            sd_thinking_budget
+            if sd_thinking_budget is not None
+            else agentic_flags.AGENTIC_SD_THINKING_BUDGET.value
         ),
         sd_thinking_level=(
             sd_thinking_level or agentic_flags.AGENTIC_SD_THINKING_LEVEL.value
         ),
         sd_use_progress_prediction=(
             sd_use_progress_prediction
-            or agentic_flags.AGENTIC_SD_USE_PROGRESS_PREDICTION.value
+            if sd_use_progress_prediction is not None
+            else agentic_flags.AGENTIC_SD_USE_PROGRESS_PREDICTION.value
         ),
         sd_pp_time_threshold=(
             sd_pp_time_threshold
-            or agentic_flags.AGENTIC_SD_PP_TIME_THRESHOLD.value
+            if sd_pp_time_threshold is not None
+            else agentic_flags.AGENTIC_SD_PP_TIME_THRESHOLD.value
         ),
         sd_pp_percent_threshold=(
             sd_pp_percent_threshold
-            or agentic_flags.AGENTIC_SD_PP_PERCENT_THRESHOLD.value
+            if sd_pp_percent_threshold is not None
+            else agentic_flags.AGENTIC_SD_PP_PERCENT_THRESHOLD.value
         ),
         sd_num_history_frames=(
             sd_num_history_frames
-            or agentic_flags.AGENTIC_SD_NUM_HISTORY_FRAMES.value
+            if sd_num_history_frames is not None
+            else agentic_flags.AGENTIC_SD_NUM_HISTORY_FRAMES.value
         ),
         sd_history_interval_s=(
             sd_history_interval_s
-            or agentic_flags.AGENTIC_SD_HISTORY_INTERVAL_S.value
+            if sd_history_interval_s is not None
+            else agentic_flags.AGENTIC_SD_HISTORY_INTERVAL_S.value
         ),
         sd_print_final_prompt=(
             sd_print_final_prompt
-            or agentic_flags.AGENTIC_SD_PRINT_FINAL_PROMPT.value
+            if sd_print_final_prompt is not None
+            else agentic_flags.AGENTIC_SD_PRINT_FINAL_PROMPT.value
         ),
         sd_use_start_images=(
             sd_use_start_images
-            or agentic_flags.AGENTIC_SD_USE_START_IMAGES.value
+            if sd_use_start_images is not None
+            else agentic_flags.AGENTIC_SD_USE_START_IMAGES.value
         ),
         sd_use_explicit_thinking=(
             sd_use_explicit_thinking
-            or agentic_flags.AGENTIC_SD_USE_EXPLICIT_THINKING.value
+            if sd_use_explicit_thinking is not None
+            else agentic_flags.AGENTIC_SD_USE_EXPLICIT_THINKING.value
         ),
         sd_guided_thinking_word_limit=(
             sd_guided_thinking_word_limit
-            or agentic_flags.AGENTIC_SD_GUIDED_THINKING_WORD_LIMIT.value
+            if sd_guided_thinking_word_limit is not None
+            else agentic_flags.AGENTIC_SD_GUIDED_THINKING_WORD_LIMIT.value
         ),
         sd_print_raw_sd_response=(
             sd_print_raw_sd_response
-            or agentic_flags.AGENTIC_SD_PRINT_RAW_SD_RESPONSE.value
+            if sd_print_raw_sd_response is not None
+            else agentic_flags.AGENTIC_SD_PRINT_RAW_SD_RESPONSE.value
         ),
         sd_async_sd_interval_s=(
             sd_async_sd_interval_s
-            or agentic_flags.AGENTIC_SD_ASYNC_SD_INTERVAL_S.value
+            if sd_async_sd_interval_s is not None
+            else agentic_flags.AGENTIC_SD_ASYNC_SD_INTERVAL_S.value
         ),
         overall_task_success_detector_thinking_budget=(
             overall_task_success_detector_thinking_budget
-            or agentic_flags.AGENTIC_OVERALL_TASK_SUCCESS_DETECTOR_THINKING_BUDGET.value
+            if overall_task_success_detector_thinking_budget is not None
+            else agentic_flags.AGENTIC_OVERALL_TASK_SUCCESS_DETECTOR_THINKING_BUDGET.value
         ),
         stop_on_success=(
-            stop_on_success or agentic_flags.AGENTIC_STOP_ON_SUCCESS.value
+            stop_on_success
+            if stop_on_success is not None
+            else agentic_flags.AGENTIC_STOP_ON_SUCCESS.value
         ),
         sd_temperature=(
-            sd_temperature or agentic_flags.AGENTIC_SD_TEMPERATURE.value
+            sd_temperature
+            if sd_temperature is not None
+            else agentic_flags.AGENTIC_SD_TEMPERATURE.value
         ),
         sd_ensemble_size=(
-            sd_ensemble_size or agentic_flags.AGENTIC_SD_ENSEMBLE_SIZE.value
+            sd_ensemble_size
+            if sd_ensemble_size is not None
+            else agentic_flags.AGENTIC_SD_ENSEMBLE_SIZE.value
         ),
         sd_ensemble_threshold=(
             sd_ensemble_threshold
-            or agentic_flags.AGENTIC_SD_ENSEMBLE_THRESHOLD.value
+            if sd_ensemble_threshold is not None
+            else agentic_flags.AGENTIC_SD_ENSEMBLE_THRESHOLD.value
         ),
         sd_sleep_interval_s=(
             sd_sleep_interval_s
-            or agentic_flags.AGENTIC_SD_SLEEP_INTERVAL_S.value
+            if sd_sleep_interval_s is not None
+            else agentic_flags.AGENTIC_SD_SLEEP_INTERVAL_S.value
         ),
         sd_max_output_tokens=(
             sd_max_output_tokens
@@ -802,7 +861,8 @@ class AgentFrameworkConfig:
         sd_prompt_name=agentic_flags.AGENTIC_SD_PROMPT_NAME.value,
         use_scene_description=(
             use_scene_description
-            or agentic_flags.AGENTIC_USE_SCENE_DESCRIPTION.value
+            if use_scene_description is not None
+            else agentic_flags.AGENTIC_USE_SCENE_DESCRIPTION.value
         ),
         scene_description_model_name=(
             scene_description_model_name
@@ -810,20 +870,26 @@ class AgentFrameworkConfig:
         ),
         scene_description_thinking_budget=(
             scene_description_thinking_budget
-            or agentic_flags.AGENTIC_SCENE_DESCRIPTION_THINKING_BUDGET.value
+            if scene_description_thinking_budget is not None
+            else agentic_flags.AGENTIC_SCENE_DESCRIPTION_THINKING_BUDGET.value
         ),
         scene_description_num_output_words=(
             scene_description_num_output_words
-            or agentic_flags.AGENTIC_SCENE_DESCRIPTION_NUM_OUTPUT_WORDS.value
+            if scene_description_num_output_words is not None
+            else agentic_flags.AGENTIC_SCENE_DESCRIPTION_NUM_OUTPUT_WORDS.value
         ),
         robot_backend_host=(
             robot_backend_host or agentic_flags.AGENTIC_ROBOT_BACKEND_HOST.value
         ),
         robot_backend_port=(
-            robot_backend_port or agentic_flags.AGENTIC_ROBOT_BACKEND_PORT.value
+            robot_backend_port
+            if robot_backend_port is not None
+            else agentic_flags.AGENTIC_ROBOT_BACKEND_PORT.value
         ),
         enable_logging=(
-            enable_logging or agentic_flags.AGENTIC_ENABLE_LOGGING.value
+            enable_logging
+            if enable_logging is not None
+            else agentic_flags.AGENTIC_ENABLE_LOGGING.value
         ),
         robot_id=robot_id or agentic_flags.AGENTIC_ROBOT_ID.value,
         logging_output_directory=(
@@ -840,7 +906,8 @@ class AgentFrameworkConfig:
         ),
         exclude_model_image_input_logging=(
             exclude_model_image_input_logging
-            or agentic_flags.AGENTIC_EXCLUDE_MODEL_IMAGE_INPUT_LOGGING.value
+            if exclude_model_image_input_logging is not None
+            else agentic_flags.AGENTIC_EXCLUDE_MODEL_IMAGE_INPUT_LOGGING.value
         ),
         agent_session_id=(
             agent_session_id
