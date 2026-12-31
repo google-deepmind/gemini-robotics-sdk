@@ -560,7 +560,7 @@ AGENTIC_SD_TIMEOUT_SECONDS = flags.DEFINE_float(
 
 AGENTIC_SD_MODEL_NAME = flags.DEFINE_string(
     "sd.model_name",
-    "gemini-robotics-er-1.5-preview",
+    "gemini-robotics-er-2-preview",
     "The name of the model to use for the success detection.",
 )
 
@@ -740,7 +740,7 @@ AGENTIC_USE_SCENE_DESCRIPTION = flags.DEFINE_bool(
 
 AGENTIC_SCENE_DESCRIPTION_MODEL_NAME = flags.DEFINE_string(
     "scene_description.model_name",
-    "gemini-robotics-er-1.5-preview",
+    "gemini-robotics-er-2-preview",
     "The name of the model to use for scene description.",
 )
 

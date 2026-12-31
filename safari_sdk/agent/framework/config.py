@@ -211,7 +211,7 @@ class AgentFrameworkConfig:
   # The timeout for the success detection tool.
   sd_timeout_seconds: float = 60.0
   # The name of the model to use for the success detection.
-  sd_model_name: str = 'gemini-robotics-er-1.5-preview'
+  sd_model_name: str = 'gemini-robotics-er-2-preview'
   # The thinking budget for the success detection model. 0 is DISABLED. -1 is
   # AUTOMATIC. The default values and allowed ranges are model dependent.
   # Mutually exclusive with sd_thinking_level.
@@ -277,7 +277,7 @@ class AgentFrameworkConfig:
   # Whether to use scene description.
   use_scene_description: bool = False
   # The name of the model to use for scene description.
-  scene_description_model_name: str = 'gemini-robotics-er-1.5-preview'
+  scene_description_model_name: str = 'gemini-robotics-er-2-preview'
   # The thinking budget for the scene description model. Set to 0 to disable,
   # -1 for automatic.
   scene_description_thinking_budget: int = 100
